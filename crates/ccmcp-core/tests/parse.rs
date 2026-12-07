@@ -150,6 +150,15 @@ fn records_footers_that_are_not_separated_from_the_body() {
 }
 
 #[test]
+fn stays_quiet_about_footers_when_there_are_none() {
+    // A body with no footer block has nothing to separate, so the note is
+    // about the missing footers, not about the blank line above them.
+    let parsed = parse("feat: x\n\nbody text\n\nand a second paragraph");
+
+    assert_eq!(parsed.notes, Vec::new());
+}
+
+#[test]
 fn reads_several_footers_without_complaining() {
     let parsed = parse("feat: x\n\nbody\n\nCloses: 12\nReviewed-by: Ada");
 
