@@ -1,10 +1,11 @@
 # MCP over HTTP: design notes
 
 This document settles the design decisions for the Streamable HTTP
-transport (issue #22). It is a design spike: nothing here is implemented,
-and the implementation issues underneath the HTTP epic inherit these
-decisions. The STDIO transport (`src/mcp/`) and the tool contract
-(`docs/mcp-tool.md`) are the baseline every decision below aligns with.
+transport (issue #22). It began as a design spike; issue #24 implemented
+the JSON-only slice described here, and the deferred decisions (sessions
+and SSE streaming) belong to #25. The STDIO transport (`src/mcp/`) and
+the tool contract (`docs/mcp-tool.md`) are the baseline every decision
+below aligns with.
 
 Framework citations refer to the docs bundled with `laravel-rust` 0.2.0
 (`routing.md`, `handlers.md`, `requests.md`, `responses.md`,
