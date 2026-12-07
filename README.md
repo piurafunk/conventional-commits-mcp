@@ -143,6 +143,21 @@ fall back to the defaults (50 / 72) with a warning on stderr:
 
 Individual tool calls can override both limits via the `options` argument.
 
+## HTTP transport
+
+The app also serves MCP at `POST /api/mcp`: JSON only, no streaming, and
+stateless — no session ids, and `GET`/`DELETE` on the endpoint answer
+`405`. It answers the same frames as the STDIO transport (`initialize`,
+`tools/list`, `tools/call`) with the same tool contract, and every
+JSON-RPC verdict travels under `200` in the response body. Only the
+pre-JSON-RPC rejections surface as HTTP errors: `400` with a `-32700`
+parse error for a malformed body, and `415` for a content type that is
+not `application/json`. The design and its rationale live in
+[`docs/mcp-http.md`](docs/mcp-http.md).
+
+Deployment probes can hit `GET /api/health`, which answers with a static
+JSON document carrying the server version and performs no I/O of its own.
+
 ## Non-goals
 
 - Rewriting, rewording, or "improving" commit messages.
