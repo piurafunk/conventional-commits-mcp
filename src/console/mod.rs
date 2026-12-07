@@ -1,4 +1,5 @@
 mod inspire;
+mod mcp_stdio;
 
 use laravel::schedule::{self, Schedule};
 
