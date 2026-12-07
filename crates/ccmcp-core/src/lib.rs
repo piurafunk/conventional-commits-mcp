@@ -3,5 +3,10 @@
 //! This crate holds the parser, formatter, and validator that make up the CC
 //! spec core. It stays free of transport dependencies (HTTP, MCP, CLI) so the
 //! spec logic can be reused by any front end.
+//!
+//! Serialization support is opt-in via the `serde` feature, so consumers that
+//! only need the model without JSON pull in no dependencies at all.
 
-pub fn placeholder() {}
+pub mod message;
+
+pub use message::{Coauthor, CommitMessage, Footer, Header};
