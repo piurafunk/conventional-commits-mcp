@@ -106,6 +106,15 @@ pub const CASES: &[Fixture] = &[
         codes: &[],
         formatted: "feat: note the decision\n\nWe discussed: shipping late. Decided to wait.",
     },
+    // Reflowing the body can move a `Token:`-shaped word to the start of a
+    // line. Mid-body that is still prose, because only a *trailing* run of
+    // trailer lines is a footer block, so nothing here may be extracted.
+    Fixture {
+        name: "token_shaped_word_reflowed_to_a_line_start",
+        input: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so that nobody has to compare two documents to follow the rename through Note: the alias stops resolving in the next release and callers on the old spelling should move now",
+        codes: &[],
+        formatted: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so\nthat nobody has to compare two documents to follow the rename through\nNote: the alias stops resolving in the next release and callers on the\nold spelling should move now",
+    },
     // Every piece at once: scope, `!`, body, footers, and a co-author.
     Fixture {
         name: "fully_spec_compliant",
