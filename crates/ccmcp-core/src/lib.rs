@@ -10,7 +10,9 @@
 pub mod format;
 pub mod message;
 pub mod parse;
+pub mod validate;
 
 pub use format::format;
 pub use message::{Coauthor, CommitMessage, Footer, Header};
 pub use parse::{ParseNote, ParsedMessage, parse};
+pub use validate::{Code, Diagnostic, Location, Options, Severity};
