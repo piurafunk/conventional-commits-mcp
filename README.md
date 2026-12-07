@@ -116,6 +116,33 @@ cargo test
 npm run check
 ```
 
+## STDIO transport
+
+For local "download and run" use, the `mcp:stdio` command serves MCP over
+STDIO — newline-delimited JSON-RPC, one frame per line:
+
+```shell
+laravel mcp:stdio
+```
+
+Point an MCP client at that command (for example in an editor's MCP
+settings). The server exposes one tool, `format_and_validate`, documented
+in [`docs/mcp-tool.md`](docs/mcp-tool.md).
+
+**Stdout carries MCP frames and nothing else.** Everything else — status
+messages, configuration warnings — goes to stderr, so the protocol stream
+stays clean no matter what the server logs.
+
+Subject length limits can be tuned per environment; unset or invalid values
+fall back to the defaults (50 / 72) with a warning on stderr:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `CCMCP_SUBJECT_SOFT_LIMIT` | Subject length that earns a warning (`CC102`). | `50` |
+| `CCMCP_SUBJECT_HARD_LIMIT` | Subject length that earns an error (`CC103`). | `72` |
+
+Individual tool calls can override both limits via the `options` argument.
+
 ## Non-goals
 
 - Rewriting, rewording, or "improving" commit messages.
