@@ -10,9 +10,11 @@
 pub mod format;
 pub mod message;
 pub mod parse;
+pub mod service;
 pub mod validate;
 
 pub use format::format;
 pub use message::{Coauthor, CommitMessage, Footer, Header};
 pub use parse::{ParseNote, ParsedMessage, parse};
+pub use service::{ServiceRequest, ServiceResponse, format_and_validate};
 pub use validate::{Code, Diagnostic, Location, Options, Severity, validate, validate_text};

@@ -394,7 +394,7 @@ fn coauthor_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnosti
 /// A header with no `type: subject` structure parses to a header with no
 /// type, so [`Code::MissingType`] covers it and a note-driven duplicate would
 /// only report one defect twice.
-fn diagnostic_for_note(note: &ParseNote) -> Option<Diagnostic> {
+pub(crate) fn diagnostic_for_note(note: &ParseNote) -> Option<Diagnostic> {
     match note {
         ParseNote::MissingType => None,
         ParseNote::MissingBlankLineAfterHeader => Some(report(
