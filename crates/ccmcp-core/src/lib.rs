@@ -8,5 +8,7 @@
 //! only need the model without JSON pull in no dependencies at all.
 
 pub mod message;
+pub mod parse;
 
 pub use message::{Coauthor, CommitMessage, Footer, Header};
+pub use parse::{ParseNote, ParsedMessage, parse};
