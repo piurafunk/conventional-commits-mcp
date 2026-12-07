@@ -1,4 +1,31 @@
 use laravel::testing::prelude::*;
+use serde_json::Value;
+
+/// The JSON block in `docs/mcp-tool.md` that documents the tool: the
+/// first fenced `json` block carrying both `name` and `inputSchema`.
+fn documented_tool_schema() -> Value {
+    let doc = include_str!("../docs/mcp-tool.md");
+
+    let mut rest = doc;
+    loop {
+        let Some(start) = rest.find("```json") else {
+            panic!("docs/mcp-tool.md has no fenced json block");
+        };
+        let after = &rest[start + "```json".len()..];
+        let Some(end) = after.find("```") else {
+            panic!("docs/mcp-tool.md has an unterminated json block");
+        };
+
+        if let Ok(candidate) = serde_json::from_str::<Value>(&after[..end])
+            && candidate.get("name").is_some()
+            && candidate.get("inputSchema").is_some()
+        {
+            return candidate;
+        }
+
+        rest = &after[end + 3..];
+    }
+}
 
 #[laravel::test]
 async fn a_malformed_json_body_gets_a_parse_error(app: Application) {
@@ -128,4 +155,26 @@ async fn a_foreign_content_type_is_refused(app: Application) {
 #[laravel::test]
 async fn get_on_the_endpoint_is_not_allowed(app: Application) {
     app.get("/api/mcp").await.assert_status(405);
+}
+
+#[laravel::test]
+async fn the_http_tools_list_matches_the_documented_contract(app: Application) {
+    // Structural comparison, not byte-for-byte, mirroring the STDIO-side
+    // drift test: the endpoint may not advertise a schema that has
+    // drifted from docs/mcp-tool.md.
+    let response = app
+        .post("/api/mcp")
+        .json(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" }))
+        .await;
+    response.assert_ok();
+
+    let body = response.json();
+    let tools = body["result"]["tools"].as_array().unwrap();
+
+    assert_eq!(tools.len(), 1, "the endpoint advertises exactly one tool");
+    assert_eq!(
+        tools[0],
+        documented_tool_schema(),
+        "the advertised tool drifted from docs/mcp-tool.md"
+    );
 }
