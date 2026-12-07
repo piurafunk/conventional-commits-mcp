@@ -81,6 +81,38 @@ are configurable.
 - Cloud deployment (AWS Lambda/ECS via CDK) lives in a **separate
   infrastructure repository** and is out of scope here.
 
+## Repository layout
+
+The repository is a Cargo workspace. The Laravel Rust application is the root
+package (`ccmcp`), and spec logic lives in its own crates so it never depends
+on a transport:
+
+| Path | Crate | Purpose |
+|---|---|---|
+| `/` | `ccmcp` | HTTP server, routes, console (Artisan-style) commands. Depends on `ccmcp-core`. |
+| `crates/ccmcp-core` | `ccmcp-core` | CC spec logic: parser, formatter, validator. No transport dependencies. |
+
+Keeping the app at the repository root preserves the Laravel Rust
+conventions (`build.rs`, `resources/`, `package.json`, `.env`), and the app is
+exposed to the core crate as `app::ccmcp_spec`.
+
+## Getting started
+
+```shell
+cp .env.example .env      # then set DATABASE_URL
+laravel migrate
+laravel dev               # app, queue worker, and Vite in one command
+```
+
+Checks used by CI:
+
+```shell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test
+npm run check
+```
+
 ## Non-goals
 
 - Rewriting, rewording, or "improving" commit messages.
