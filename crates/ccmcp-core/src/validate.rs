@@ -40,6 +40,8 @@
 
 use std::fmt;
 
+use crate::message::{CommitMessage, Footer};
+
 /// How much a diagnostic matters, as data rather than as a decision.
 ///
 /// CCMCP reports severities and leaves the reaction to the caller: a pipeline
@@ -160,7 +162,7 @@ impl fmt::Display for Code {
 
 /// Where in the message a diagnostic points.
 ///
-/// Locations name a field of [`crate::message::CommitMessage`] rather than a span of text:
+/// Locations name a field of [`CommitMessage`] rather than a span of text:
 /// the parser is deliberately tolerant and keeps no offsets, and a diagnostic
 /// pointing at a guessed range would be less useful than one naming the field
 /// the caller has to fix.
@@ -173,9 +175,9 @@ pub enum Location {
     Header,
     /// The subject, the description after the colon.
     Subject,
-    /// One footer, by index into [`crate::message::CommitMessage::footers`].
+    /// One footer, by index into [`CommitMessage::footers`].
     Footer(usize),
-    /// One `Co-authored-by:` trailer, by index into [`crate::message::CommitMessage::coauthors`].
+    /// One `Co-authored-by:` trailer, by index into [`CommitMessage::coauthors`].
     Coauthor(usize),
 }
 
@@ -221,3 +223,199 @@ impl Default for Options {
         }
     }
 }
+
+/// Report everything about a structured message that does not conform.
+///
+/// The message is only read. Diagnostics come back in a stable order: the
+/// header, then the breaking-change agreement, then footers and trailers in
+/// the order the message lists them.
+#[must_use]
+pub fn validate(message: &CommitMessage, options: &Options) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+
+    header_diagnostics(message, options, &mut diagnostics);
+    breaking_diagnostics(message, &mut diagnostics);
+    footer_diagnostics(message, &mut diagnostics);
+    coauthor_diagnostics(message, &mut diagnostics);
+
+    diagnostics
+}
+
+fn header_diagnostics(message: &CommitMessage, options: &Options, diagnostics: &mut Vec<Diagnostic>) {
+    let header = &message.header;
+
+    if trimmed(header.r#type.as_deref()).is_none() {
+        diagnostics.push(report(
+            Code::MissingType,
+            Location::Header,
+            "The message has no type prefix; a Conventional Commits message opens with \
+             `type: `, e.g. `feat: `.",
+        ));
+    }
+
+    let subject = header.subject.trim();
+
+    if subject.is_empty() {
+        diagnostics.push(report(
+            Code::MissingSubject,
+            Location::Subject,
+            "The subject is empty; a description is required after the colon.",
+        ));
+
+        return;
+    }
+
+    let length = subject.chars().count();
+
+    if length > options.subject_hard_limit {
+        diagnostics.push(report(
+            Code::SubjectOverHardLimit,
+            Location::Subject,
+            format!(
+                "The subject is {length} characters, over the {} character limit.",
+                options.subject_hard_limit
+            ),
+        ));
+    } else if length > options.subject_soft_limit {
+        diagnostics.push(report(
+            Code::SubjectTooLong,
+            Location::Subject,
+            format!(
+                "The subject is {length} characters, over the {} character soft limit.",
+                options.subject_soft_limit
+            ),
+        ));
+    }
+}
+
+/// Whether the header's `!` and the footers agree about being breaking.
+///
+/// Rule 11 accepts either marker on its own, so a disagreement is not a
+/// violation and reports [`Severity::Info`]. It is reported at all because a
+/// consumer reading only one of the two markers misses the break.
+fn breaking_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnostic>) {
+    let footer = message.footers.iter().position(is_breaking_footer);
+
+    match (message.header.breaking, footer) {
+        (true, None) => diagnostics.push(report(
+            Code::MarkerWithoutFooter,
+            Location::Header,
+            "The header is marked breaking with `!`, but no `BREAKING CHANGE` footer says what \
+             breaks.",
+        )),
+        (false, Some(index)) => diagnostics.push(report(
+            Code::FooterWithoutMarker,
+            Location::Footer(index),
+            "A `BREAKING CHANGE` footer is present, but the header carries no `!` marker.",
+        )),
+        _ => {}
+    }
+}
+
+fn footer_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnostic>) {
+    for (index, footer) in message.footers.iter().enumerate() {
+        let token = footer.token.trim();
+
+        if token.is_empty() {
+            diagnostics.push(report(
+                Code::MalformedFooterToken,
+                Location::Footer(index),
+                "The footer has no token.",
+            ));
+        } else if is_breaking_change_spelling(token) && !is_accepted_breaking_spelling(token) {
+            diagnostics.push(report(
+                Code::BreakingFooterNotUppercase,
+                Location::Footer(index),
+                format!("The breaking-change footer `{token}` must be the uppercase `{BREAKING_CHANGE}`."),
+            ));
+        } else if token != BREAKING_CHANGE && token.contains(char::is_whitespace) {
+            diagnostics.push(report(
+                Code::MalformedFooterToken,
+                Location::Footer(index),
+                format!(
+                    "The footer token `{token}` contains whitespace; a token is a single word, as \
+                     in `Acked-by`."
+                ),
+            ));
+        }
+
+        if footer.value.trim().is_empty() {
+            diagnostics.push(report(
+                Code::EmptyFooterValue,
+                Location::Footer(index),
+                format!("The `{token}` footer has no value."),
+            ));
+        }
+    }
+}
+
+fn coauthor_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnostic>) {
+    for (index, coauthor) in message.coauthors.iter().enumerate() {
+        if is_coauthor_shape(&coauthor.value) {
+            continue;
+        }
+
+        diagnostics.push(report(
+            Code::MalformedCoAuthor,
+            Location::Coauthor(index),
+            format!(
+                "The co-author `{}` is neither `Name <email>` nor a bare email address.",
+                coauthor.value.trim()
+            ),
+        ));
+    }
+}
+
+fn report(code: Code, location: Location, message: impl Into<String>) -> Diagnostic {
+    Diagnostic {
+        severity: code.severity(),
+        code,
+        location,
+        message: message.into(),
+    }
+}
+
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Whether a footer is the breaking-change footer.
+///
+/// Both spellings the specification allows count, and only the uppercase ones
+/// do: a lowercased token is a separate problem (`CC301`), not a marker, so it
+/// cannot stand in for the `!` either.
+fn is_breaking_footer(footer: &Footer) -> bool {
+    let token = footer.token.trim();
+
+    token == BREAKING_CHANGE || token == BREAKING_HYPHEN
+}
+
+/// Whether the token means "breaking change" in any casing.
+fn is_breaking_change_spelling(token: &str) -> bool {
+    token.eq_ignore_ascii_case(BREAKING_CHANGE) || token.eq_ignore_ascii_case(BREAKING_HYPHEN)
+}
+
+/// Whether the token is spelled the way rules 12 and 16 require.
+fn is_accepted_breaking_spelling(token: &str) -> bool {
+    token == BREAKING_CHANGE || token == BREAKING_HYPHEN
+}
+
+/// Whether a co-author value has the `Name <email>` or bare-email shape.
+///
+/// The value text decides rather than the parser's `name`/`email` split,
+/// because a caller sending structured fields may supply the trailer without
+/// that split.
+fn is_coauthor_shape(value: &str) -> bool {
+    let value = value.trim();
+
+    if let (Some(open), Some(close)) = (value.find('<'), value.rfind('>'))
+        && close > open
+    {
+        return !value[..open].trim().is_empty() && !value[open + 1..close].trim().is_empty();
+    }
+
+    !value.is_empty() && !value.contains(char::is_whitespace) && value.contains('@')
+}
+
+const BREAKING_CHANGE: &str = "BREAKING CHANGE";
+const BREAKING_HYPHEN: &str = "BREAKING-CHANGE";
