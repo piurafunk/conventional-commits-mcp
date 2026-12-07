@@ -31,17 +31,23 @@ spec-formatted message and an honest report of what's wrong with it.
 
 ## What it does
 
-Accepts a payload with any or all of:
+One tool, `format_and_validate`, accepts a payload with any or all of:
 
 | Field | Notes |
 |---|---|
+| `message` | A full, raw commit message; parsed as the base of the model |
 | `type` | e.g. `feat`, `fix`, `test` (required for a valid CC message) |
-| `scope` | Optional `(scope)` |
-| `subject` | Imperative summary; `!` suffix marks breaking changes |
+| `scope` | Optional `(scope)`, without the parentheses |
+| `breaking` | Sets the `!` marker independently of the parsed message |
+| `subject` | Imperative summary |
 | `body` | Free-form description |
 | `footers` | Token + value pairs, including `BREAKING CHANGE` |
 | `coauthors` | `Co-authored-by:` trailer entries |
 | `validate_only` | Skip formatting; just report diagnostics |
+| `options` | Per-call subject length limits |
+
+Supplied fields replace their counterpart in the parsed message, so a caller
+can paste a whole message and correct one field of it.
 
 Two modes of input:
 
@@ -56,12 +62,22 @@ ordering headers/body/footers correctly, and emitting trailers per spec.
 Diagnostics use three severities — **error**, **warning**, **info** — each
 carrying a machine-readable code and a human-readable explanation. Subject
 length, for example, warns above 50 characters and errors above 72; limits
-are configurable.
+are configurable. Every published code, its severity, and what triggers it are
+listed in the [diagnostics reference](docs/diagnostics.md).
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [Diagnostics reference](docs/diagnostics.md) | Every `CCnnn` code, its severity, and its meaning — the table consumers match on |
+| [Tool contract](docs/mcp-tool.md) | The `format_and_validate` input schema and output shape |
+| [Examples](docs/examples.md) | Structured input, raw-message input, and real responses with diagnostics |
+| [HTTP design](docs/mcp-http.md) | The endpoint's design decisions and their rationale |
 
 ## Architecture
 
 ```
-        HTTP (Streamable HTTP MCP)      STDIO (Artisan-style command)
+     HTTP (stateless JSON endpoint)     STDIO (Artisan-style command)
                     \                        /
                      \                      /
                   transport adapters (thin)
@@ -78,9 +94,10 @@ are configurable.
   is documented in [`docs/mcp-tool.md`](docs/mcp-tool.md).
 - **Laravel Rust** provides the HTTP server. `laravel/boost` has no Rust
   port, so MCP-over-HTTP is implemented directly.
-- An **Artisan-style CLI command** serves MCP over STDIO for anyone who
-  wants to run CCMCP locally.
-- **Sentry** is used for error reporting (Laravel Rust support assumed).
+- An **Artisan-style CLI command** (`mcp:stdio`) serves MCP over STDIO for
+  anyone who wants to run CCMCP locally.
+- **Sentry** reports CCMCP's own failures. With no `SENTRY_DSN` set it stays
+  disabled, and request payloads — commit messages included — are never sent.
 - Cloud deployment (AWS Lambda/ECS via CDK) lives in a **separate
   infrastructure repository** and is out of scope here.
 
@@ -99,7 +116,104 @@ Keeping the app at the repository root preserves the Laravel Rust
 conventions (`build.rs`, `resources/`, `package.json`, `.env`), and the app is
 exposed to the core crate as `app::ccmcp_spec`.
 
+## Usage
+
+Both transports serve the same server: one tool, `format_and_validate`, with
+the contract in [`docs/mcp-tool.md`](docs/mcp-tool.md) and worked requests and
+responses in [`docs/examples.md`](docs/examples.md). Pick whichever your client
+speaks.
+
+### STDIO
+
+`mcp:stdio` serves MCP over STDIO — newline-delimited JSON-RPC, one frame per
+line:
+
+```shell
+laravel mcp:stdio
+# or, without the Laravel CLI installed:
+cargo run -- mcp:stdio
+```
+
+Point an MCP client at that command. A client that configures servers by
+command and arguments needs:
+
+```json
+{
+  "command": "laravel",
+  "args": ["mcp:stdio"]
+}
+```
+
+The server starts listening immediately and exits when the client closes
+stdin.
+
+**Stdout carries MCP frames and nothing else.** Everything else — the startup
+line, configuration warnings — goes to stderr, so the protocol stream stays
+clean no matter what the server logs.
+
+You can also drive it by hand to check a message:
+
+```shell
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"format_and_validate","arguments":{"message":"feat: drop the legacy route"}}}' | laravel mcp:stdio
+```
+
+### HTTP
+
+The app serves MCP at `POST /api/mcp`. Start the server, then point a client
+at that URL — there is nothing to install or authorize:
+
+```shell
+laravel serve            # or: cargo run -- serve
+```
+
+```shell
+curl -sS http://127.0.0.1:8000/api/mcp \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"format_and_validate","arguments":{"message":"feat: drop the legacy route"}}}'
+```
+
+The endpoint is **stateless**: no `Mcp-Session-Id`, no termination request,
+and `GET`/`DELETE` on the path answer `405`. Every call is independent, so a
+client may open as many connections as it likes and none of them carry
+context from the last.
+
+It answers the same frames as the STDIO transport (`initialize`, `ping`,
+`tools/list`, `tools/call`) with the same tool contract. Every frame comes
+back as `application/json`, one per request — no streaming. Every JSON-RPC
+verdict travels under `200` in the response body; only the pre-JSON-RPC
+rejections surface as HTTP errors:
+
+| Situation | Status | Body |
+|---|---|---|
+| Body is not valid JSON | `400` | JSON-RPC `-32700` parse error |
+| Content type is not `application/json` | `415` | Empty |
+| `GET` / `DELETE` on the endpoint | `405` | Framework default |
+| A frame that owes no reply (a bare notification) | `202` | Empty |
+| Anything the JSON-RPC layer can answer | `200` | The response frame |
+
+The design and its rationale live in
+[`docs/mcp-http.md`](docs/mcp-http.md).
+
+Deployment probes can hit `GET /api/health`, which answers with a static
+JSON document carrying the server version and performs no I/O of its own.
+
+### Configuration
+
+Subject length limits can be tuned per deployment; both transports read them
+from the environment. Unset or non-positive values fall back to the defaults
+(50 / 72), with a warning on stderr:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `CCMCP_SUBJECT_SOFT_LIMIT` | Subject length that earns a warning (`CC102`). | `50` |
+| `CCMCP_SUBJECT_HARD_LIMIT` | Subject length that earns an error (`CC103`). | `72` |
+
+Individual tool calls can override both limits via the `options` argument,
+which wins over the environment.
+
 ## Getting started
+
+To work on CCMCP itself:
 
 ```shell
 cp .env.example .env      # then set DATABASE_URL
@@ -112,59 +226,20 @@ Checks used by CI:
 ```shell
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test
+cargo test --workspace
 npm run check
 ```
-
-## STDIO transport
-
-For local "download and run" use, the `mcp:stdio` command serves MCP over
-STDIO — newline-delimited JSON-RPC, one frame per line:
-
-```shell
-laravel mcp:stdio
-```
-
-Point an MCP client at that command (for example in an editor's MCP
-settings). The server exposes one tool, `format_and_validate`, documented
-in [`docs/mcp-tool.md`](docs/mcp-tool.md).
-
-**Stdout carries MCP frames and nothing else.** Everything else — status
-messages, configuration warnings — goes to stderr, so the protocol stream
-stays clean no matter what the server logs.
-
-Subject length limits can be tuned per environment; unset or invalid values
-fall back to the defaults (50 / 72) with a warning on stderr:
-
-| Variable | Meaning | Default |
-|---|---|---|
-| `CCMCP_SUBJECT_SOFT_LIMIT` | Subject length that earns a warning (`CC102`). | `50` |
-| `CCMCP_SUBJECT_HARD_LIMIT` | Subject length that earns an error (`CC103`). | `72` |
-
-Individual tool calls can override both limits via the `options` argument.
-
-## HTTP transport
-
-The app also serves MCP at `POST /api/mcp`: JSON only, no streaming, and
-stateless — no session ids, and `GET`/`DELETE` on the endpoint answer
-`405`. It answers the same frames as the STDIO transport (`initialize`,
-`tools/list`, `tools/call`) with the same tool contract, and every
-JSON-RPC verdict travels under `200` in the response body. Only the
-pre-JSON-RPC rejections surface as HTTP errors: `400` with a `-32700`
-parse error for a malformed body, and `415` for a content type that is
-not `application/json`. The design and its rationale live in
-[`docs/mcp-http.md`](docs/mcp-http.md).
-
-Deployment probes can hit `GET /api/health`, which answers with a static
-JSON document carrying the server version and performs no I/O of its own.
 
 ## Non-goals
 
 - Rewriting, rewording, or "improving" commit messages.
 - Enforcing policies (failing builds, sending notifications) — callers do
   that with the structured results CCMCP returns.
+- **No authentication or API keys.** CCMCP ships unauthenticated, and
+  authenticated usage is not anticipated; deployment-level protection belongs
+  to whatever hosts it.
 
 ## Status
 
-Early development. See the [project issues](../../issues) for the plan and
-progress.
+Early development. See the [project issues](https://github.com/piurafunk/conventional-commits-mcp/issues)
+for the plan and progress.
