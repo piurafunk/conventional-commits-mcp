@@ -56,8 +56,9 @@ pub fn parse(input: &str) -> ParsedMessage {
     let (footers, coauthors) = parse_trailers(&rest[footer_start..]);
 
     // Footer block glued straight to the body. Index 0 is the "no blank line
-    // after the header" case, which is already noted above.
-    if footer_start >= 2 && !rest[footer_start - 1].is_empty() {
+    // after the header" case, which is already noted above, and a message with
+    // no footer region at all has nothing to separate.
+    if footer_start >= 2 && footer_start < rest.len() && !rest[footer_start - 1].is_empty() {
         notes.push(ParseNote::MissingBlankLineBeforeFooters);
     }
 
