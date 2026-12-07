@@ -136,7 +136,15 @@ The response is the serialized service response:
 |---|---|---|
 | `formatted` | string or null | The formatted message, or `null` when `validate_only` was set. No trailing newline. |
 | `parsed` | object | The parsed model after the request's fields were applied: `header` (`type?`, `scope?`, `breaking?`, `subject`), `body?`, `footers?[]` (`token`, `value`), `coauthors?[]` (`value`, `name?`, `email?`). |
-| `diagnostics` | array | Omitted when empty. Each entry: `code` (`CCnnn`), `severity` (`error` / `warning` / `info`), `location` (a field name such as `Message`, `Header`, `Subject`, or a `Footer` / `Coauthor` index), `message` (a human-readable explanation). |
+| `diagnostics` | array | Omitted when empty. Each entry: `code` (`CCnnn`), `severity` (`error` / `warning` / `info`), `location`, `message` (a human-readable explanation). |
+
+`location` names the part of the message to look at. Message-level and
+header-level locations are plain strings — `"Message"`, `"Header"`,
+`"Subject"` — and a footer or trailer location carries its index as an
+object: `{"Footer": 1}` or `{"Coauthor": 0}`, indexing into the `footers`
+or `coauthors` array of the same response's `parsed` model. Every code,
+its severity, and what triggers it are listed in
+[`diagnostics.md`](diagnostics.md).
 
 Parse notes are not exposed separately: the structural notes they carry are
 already reported as diagnostics (`CC001`, `CC002`), and the remaining one

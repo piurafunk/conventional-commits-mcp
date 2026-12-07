@@ -23,6 +23,8 @@ Framework citations refer to the docs bundled with `laravel-rust` 0.2.0
 | Framing reuse | Reuse `handle_frame` as-is; no extraction needs to land first (see [Framing reuse](#framing-reuse)). |
 | Body limit | Keep the framework default (`LimitBody`, 2 MB); no override (see [Body limits](#body-limits)). |
 | CORS | Keep the existing `api/*` allow-any configuration; no change (see [CORS](#cors)). |
+| Content type | A POST whose content type is not `application/json` is refused with `415` (see [Open questions](#open-questions)). |
+| Authentication | None; CCMCP ships unauthenticated (see [Open questions](#open-questions)). |
 
 ## Raw body access
 
@@ -73,10 +75,12 @@ frame handler agree on the error by construction.
 
 **Content-type corner.** `BodyKind::of` only parses bodies whose content
 type is JSON-ish; anything else is `BodyKind::Other`, which `load_input`
-accepts without parsing. A malformed body sent with a foreign content
-type therefore reaches the handler with its raw bytes intact, and
-`handle_frame`'s own `-32700`/`-32600` verdict applies. The middleware
-makes the two paths behave identically.
+accepts without parsing, so a malformed body sent with a foreign content
+type would reach the handler with its raw bytes intact. The middleware
+does not wait for that: it refuses a content type that is not
+`application/json` with `415` before loading anything (see
+[`415` for non-JSON content types](#open-questions)), so the foreign
+content type never reaches `handle_frame` at all.
 
 **Oversized bodies need no special handling.** A body over the route's
 limit gets `413` "before the route's middleware and handler run"
@@ -167,6 +171,7 @@ status for each case:
 
 | Failure | JSON-RPC code | HTTP status |
 | --- | --- | --- |
+| Content type is not `application/json` | — | `415` |
 | Body is not valid JSON | `-32700` parse error | `400` |
 | Body unreadable for other reasons | `-32700` parse error | `400` |
 | Valid JSON, not a JSON-RPC request object | `-32600` invalid request | `200` |
@@ -176,14 +181,15 @@ status for each case:
 | Unexpected internal failure | `-32603` internal error | `200` |
 | Body over the size limit | — | `413` (framework-generated, before routing) |
 | `GET` / `DELETE` on the endpoint | — | `405` |
+| A frame that owes no reply (a bare notification) | — | `202`, empty body |
 
 The reasoning for `200` on JSON-RPC errors: once the envelope parsed,
 the JSON-RPC layer owns the semantics, and the error object travels in
 the response body — this is how the reference clients expect to read
-results. Only the pre-JSON-RPC rejections (`-32700`, limits, method
-not allowed) surface as HTTP errors. The one place the framework would
-otherwise leak its own shape — the invalid-JSON `400` — is converted to
-`-32700` by the middleware ([Raw body
+results. Only the pre-JSON-RPC rejections (`415`, `-32700`, limits,
+method not allowed) surface as HTTP errors. The one place the framework
+would otherwise leak its own shape — the invalid-JSON `400` — is
+converted to `-32700` by the middleware ([Raw body
 access](#raw-body-access)), so nothing on this endpoint ever returns the
 `{ "message": … }` error JSON.
 
@@ -203,17 +209,16 @@ version negotiation, unknown methods, the `isError` split, and the
 rejection of array frames (batch requests were dropped from the
 specification). The HTTP handler is a thin adapter: read `content()`,
 decode UTF-8, call `handle_frame`, serialize the returned frame (or send
-`204`-style silence — see below — when it returns `None`).
+`202 Accepted` with an empty body when it returns `None`).
 
 Two small wiring notes for the implementation, not design risks:
 
 - `mod handler` is private in `src/mcp/mod.rs`; the HTTP adapter needs
   it `pub(crate)` or re-exported.
 - A notification frame returns `None`, so the transport owes no response
-  frame; the HTTP posture for a POST that carries only notifications
-  (empty `202 Accepted`-style reply or an empty body) is an
-  implementation detail to pin down with a test, since MCP clients rarely
-  POST bare notifications.
+  frame. The shipped posture is an empty `202 Accepted`, pinned by
+  `a_bare_notification_gets_an_accepted_reply` in `tests/mcp.rs`; MCP
+  clients rarely POST bare notifications.
 
 If #23 later extracts framing into a shared module, that is a mechanical
 move over this same function; nothing in the HTTP design blocks on it.
@@ -243,26 +248,32 @@ they are only meaningful once the endpoint has an identity concept.
 
 ## Open questions
 
-Recorded rather than chased, per the spike's budget:
+Recorded during the spike. Items 1, 3, and 4 are settled by the
+implementation (#24); they stay here because the reasoning is still the
+reasoning.
 
-1. **No live probe.** The raw-body flow is confirmed from the 0.2.0
-   source and docs at the citations above, but no request was ever run
-   against it in this spike. The first implementation step must be a
-   feature test proving the middleware intercepts malformed JSON into
-   `-32700`.
+1. **No live probe** — *settled.* The spike confirmed the raw-body flow
+   from the 0.2.0 source and docs but ran no request against it. The
+   implementation opened with the feature test it called for
+   (`a_malformed_json_body_gets_a_parse_error` in `tests/mcp.rs`) and the
+   flow is confirmed by a running server.
 2. **Distinguishing load failures inside middleware.** `Error` exposes
    no public status getter (only a builder `status(..)`), so telling
    "invalid JSON" from "body unreadable" would mean inspecting the error
-   chain. The recommended mapping — both are `400` + `-32700` — makes
-   the distinction unnecessary today.
-3. **`415` for non-JSON content types.** The MCP specification says a
-   server *should* reject a POST whose content type is not
-   `application/json` with `415`. This design instead lets the raw bytes
-   through to `handle_frame`, whose `-32700`/`-32600` verdict is more
-   diagnostic than a bare `415`. If strict spec conformance is wanted,
-   the middleware can add the check cheaply — worth a user decision, not
-   an implementation one.
-4. **Authentication.** Out of scope for this spike and unasked in the
-   issue, but a public endpoint that executes nothing yet accepts
-   arbitrary JSON may eventually want a token check. It interacts with
-   the CORS `credentials` posture above and should be its own decision.
+   chain. The mapping the spike recommended — both are `400` + `-32700`
+   — is what shipped, so the distinction stays unnecessary.
+3. **`415` for non-JSON content types** — *settled: `415` ships.* The
+   MCP specification says a server *should* reject a POST whose content
+   type is not `application/json` with `415`. The spike leaned the other
+   way, letting the raw bytes through to `handle_frame` on the argument
+   that its `-32700`/`-32600` verdict is more diagnostic. The
+   implementation takes the strict-conformance path instead:
+   `json_body` refuses a foreign content type with an empty `415` before
+   reading the body, and `-32700` is reserved for a body that names
+   `application/json` and is not valid JSON. Pinned by
+   `a_foreign_content_type_is_refused`.
+4. **Authentication** — *settled: none.* CCMCP ships unauthenticated and
+   does not anticipate authenticated usage, so there is no token check
+   and no identity concept. Deployment-level protection belongs to
+   whatever hosts the endpoint. The CORS `credentials: false` posture
+   above follows from that. See the README's non-goals.
