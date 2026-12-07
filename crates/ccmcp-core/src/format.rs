@@ -68,11 +68,45 @@ fn format_header(header: &Header) -> Option<String> {
 
 /// The body, reflowed paragraph by paragraph.
 fn format_body(body: &str) -> String {
-    body.split("\n\n")
+    let mut paragraphs: Vec<String> = body
+        .split("\n\n")
         .map(format_paragraph)
         .filter(|paragraph| !paragraph.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .collect();
+
+    if let Some(last) = paragraphs.last_mut() {
+        join_ambiguous_last_line(last);
+    }
+
+    paragraphs.join("\n\n")
+}
+
+/// Join a paragraph's last line back onto the one above it when reflow left it
+/// looking like a trailer.
+///
+/// The parser reads a trailing run of trailer lines as the footer block, so a
+/// body whose final line happens to begin with `Token:` loses that line to the
+/// footers — prose becomes a trailer and the message changes meaning. Reflow
+/// causes this on its own: a sentence that started mid-line can be pushed to a
+/// line start by the wrap. Keeping the line over [`WRAP_WIDTH`] costs a column
+/// convention; losing the words costs the message, so the line stays long.
+///
+/// Only the last paragraph's last line is at risk. An earlier paragraph's last
+/// line has more body after it, and the backward scan that finds the footer
+/// region stops at the first line that is not a trailer.
+fn join_ambiguous_last_line(paragraph: &mut String) {
+    let Some(newline) = paragraph.rfind('\n') else {
+        // A one-line paragraph has nothing to join onto. Leave it: a body that
+        // is only a trailer-shaped line already parses as a footer, so it was
+        // never conforming prose to begin with.
+        return;
+    };
+
+    if !crate::parse::looks_like_trailer(&paragraph[newline + 1..]) {
+        return;
+    }
+
+    paragraph.replace_range(newline..newline + 1, " ");
 }
 
 /// Format one paragraph, keeping structural paragraphs untouched.

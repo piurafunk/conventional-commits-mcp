@@ -120,6 +120,30 @@ fn the_service_layer_agrees_with_the_pipeline() {
 }
 
 #[test]
+fn formatting_never_turns_body_prose_into_a_footer() {
+    // The regression behind the formatter's column exception. Reflow can leave
+    // a body's last line looking like a trailer, and the parser reads a
+    // trailing run of those as the footer block — so those words would leave
+    // the body, changing the message and inventing a diagnostic nobody wrote.
+    for fixture in CASES {
+        let before = parse(fixture.input);
+        let formatted = format(&before.message);
+        let after = parse(&formatted);
+
+        assert_eq!(
+            after.message.footers, before.message.footers,
+            "formatting {} moved body prose into a footer",
+            fixture.name
+        );
+        assert!(
+            !codes(&formatted).contains(&Code::MissingBlankLineBeforeFooters),
+            "formatting {} invented CC002",
+            fixture.name
+        );
+    }
+}
+
+#[test]
 fn every_fixture_name_is_unique() {
     // Names are how a failure points at a case, so duplicates would hide one.
     let mut names: Vec<&str> = CASES.iter().map(|fixture| fixture.name).collect();

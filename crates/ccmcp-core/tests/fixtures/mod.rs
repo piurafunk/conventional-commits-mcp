@@ -115,6 +115,24 @@ pub const CASES: &[Fixture] = &[
         codes: &[],
         formatted: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so\nthat nobody has to compare two documents to follow the rename through\nNote: the alias stops resolving in the next release and callers on the\nold spelling should move now",
     },
+    // Reflow can also leave a `Token:`-shaped line as the body's *last* line,
+    // which the parser would read as a footer and steal those words out of the
+    // body. The formatter joins that line back onto the one above it, so the
+    // result runs past 72 columns rather than changing meaning.
+    Fixture {
+        name: "trailing_token_shaped_line_stays_in_the_body",
+        input: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so that nobody has to compare two documents to follow the rename through Note: the alias stops resolving in the next release.",
+        codes: &[],
+        formatted: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so\nthat nobody has to compare two documents to follow the rename through Note: the alias stops resolving in the next release.",
+    },
+    // Only the last paragraph is constrained: the first one reflows at 72
+    // columns exactly as it always did, and the join happens in the last.
+    Fixture {
+        name: "only_the_last_paragraph_is_joined_back",
+        input: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so that nobody has to compare two documents to follow the rename through the whole migration.\n\nThe upgrade guide explains the rename beside the old spelling because readers should not have to diff two documents to learn what changed Note: the alias stops resolving in the next release.",
+        codes: &[],
+        formatted: "docs: explain the rename\n\nThe migration guide keeps the old name documented beside the new one so\nthat nobody has to compare two documents to follow the rename through\nthe whole migration.\n\nThe upgrade guide explains the rename beside the old spelling because\nreaders should not have to diff two documents to learn what changed Note: the alias stops resolving in the next release.",
+    },
     // Every piece at once: scope, `!`, body, footers, and a co-author.
     Fixture {
         name: "fully_spec_compliant",

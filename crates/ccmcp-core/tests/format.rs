@@ -275,6 +275,85 @@ fn documents_where_the_round_trip_cannot_hold() {
 }
 
 #[test]
+fn keeps_a_reflowed_line_that_looks_like_a_trailer_on_its_own_line() {
+    // The wrap pushes `Note:` to the start of the body's last line, where the
+    // parser would read it as a footer. Joining it back costs 72 columns and
+    // keeps the words in the body.
+    let input = "docs: explain the rename\n\n\
+        The migration guide keeps the old name documented beside the new one so that nobody \
+        has to compare two documents to follow the rename through \
+        Note: the alias stops resolving in the next release.";
+
+    let formatted = format(&parse(input).message);
+
+    assert_eq!(
+        formatted,
+        "docs: explain the rename\n\n\
+         The migration guide keeps the old name documented beside the new one so\n\
+         that nobody has to compare two documents to follow the rename through Note: the \
+         alias stops resolving in the next release."
+    );
+    assert_eq!(parse(&formatted).message.footers, vec![]);
+}
+
+#[test]
+fn joins_back_only_the_last_paragraphs_final_line() {
+    // An earlier paragraph's last line has body after it, and the scan that
+    // finds the footer region stops at the first line that is not a trailer.
+    // Only the final paragraph is at risk, so only it is joined.
+    let input = "docs: explain the rename\n\n\
+        The migration guide keeps the old name documented beside the new one so that nobody \
+        has to compare two documents to follow the rename through the whole migration.\n\n\
+        The upgrade guide explains the rename beside the old spelling because readers should \
+        not have to diff two documents to learn what changed \
+        Note: the alias stops resolving in the next release.";
+
+    let formatted = format(&parse(input).message);
+    let paragraphs: Vec<&str> = formatted.split("\n\n").collect();
+
+    assert_eq!(paragraphs.len(), 3);
+    // The first paragraph still wraps at 72 and is untouched by the join.
+    assert_eq!(
+        paragraphs[1],
+        "The migration guide keeps the old name documented beside the new one so\n\
+         that nobody has to compare two documents to follow the rename through\n\
+         the whole migration."
+    );
+    assert_eq!(parse(&formatted).message.footers, vec![]);
+}
+
+#[test]
+fn leaves_a_body_that_is_only_a_trailer_shaped_line_alone() {
+    // There is no line above to join onto. Such a body already parses as a
+    // footer, so it was never conforming prose, and inventing a join would be
+    // a change with no message to protect.
+    let input = "docs: explain the rename\n\nNote: the alias stops resolving in the next release.";
+
+    let formatted = format(&parse(input).message);
+
+    assert_eq!(formatted, input);
+    assert_eq!(
+        parse(&formatted).message.footers,
+        vec![Footer {
+            token: "Note".to_string(),
+            value: "the alias stops resolving in the next release.".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn reflows_ordinary_prose_at_seventy_two_columns_as_before() {
+    // The join must not widen the wrap for any paragraph that is not exposed.
+    let input = "docs: explain the wrap\n\nThe migration guide keeps the old name documented \
+        beside the new one so that nobody has to compare two documents to follow the rename.";
+
+    let formatted = format(&parse(input).message);
+    let body = formatted.split("\n\n").nth(1).expect("body present");
+
+    assert!(body.lines().all(|line| line.chars().count() <= 72));
+}
+
+#[test]
 fn formatting_never_changes_the_message() {
     let message = message(header("feat", None, false, "x"), Some("body"), vec![], vec![]);
 
