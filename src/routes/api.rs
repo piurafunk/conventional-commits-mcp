@@ -1,8 +1,12 @@
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::mcp;
+
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
+
+    route.post("/mcp", mcp::http::frame).middleware(mcp::http::json_body);
 
     route.fallback(async || laravel::abort(404));
 }
