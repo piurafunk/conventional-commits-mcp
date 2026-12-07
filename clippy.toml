@@ -1,0 +1,2 @@
+# Shared Clippy configuration for the whole workspace.
+msrv = "1.99"
