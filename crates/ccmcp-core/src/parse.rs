@@ -220,6 +220,16 @@ fn parse_coauthor(value: &str) -> Coauthor {
     coauthor
 }
 
+/// Whether a line has the shape of a trailer, and would be read as one in a
+/// message's trailing lines.
+///
+/// [`crate::format`] consults this so it never emits a body line that a later
+/// parse would mistake for a footer. Sharing the parser's own rule rather than
+/// restating it is what keeps the two from drifting apart.
+pub(crate) fn looks_like_trailer(line: &str) -> bool {
+    split_trailer(line).is_some()
+}
+
 /// Split a `token: value` trailer line, or `None` when the line is not one.
 fn split_trailer(line: &str) -> Option<(&str, &str)> {
     let (token, value) = line.split_once(':')?;
