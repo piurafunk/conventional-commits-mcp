@@ -106,7 +106,50 @@ pub fn tool_definition() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::tool_definition;
+    use super::{Value, tool_definition};
+
+    /// The JSON block in `docs/mcp-tool.md` that documents the tool: the
+    /// first fenced `json` block carrying both `name` and `inputSchema`.
+    fn documented_tool_schema() -> Value {
+        let doc = include_str!("../../docs/mcp-tool.md");
+
+        let mut rest = doc;
+        loop {
+            let Some(start) = rest.find("```json") else {
+                panic!("docs/mcp-tool.md has no fenced json block");
+            };
+            let after = &rest[start + "```json".len()..];
+            let Some(end) = after.find("```") else {
+                panic!("docs/mcp-tool.md has an unterminated json block");
+            };
+
+            if let Ok(candidate) = serde_json::from_str::<Value>(&after[..end])
+                && candidate.get("name").is_some()
+                && candidate.get("inputSchema").is_some()
+            {
+                return candidate;
+            }
+
+            rest = &after[end + 3..];
+        }
+    }
+
+    #[test]
+    fn the_embedded_definition_matches_the_documented_contract() {
+        // Structural comparison, not byte-for-byte: the doc may reflow or
+        // re-order freely as long as the contract it promises is unchanged.
+        let documented = documented_tool_schema();
+        let embedded = tool_definition();
+
+        assert_eq!(
+            embedded["name"], documented["name"],
+            "the tool name drifted from docs/mcp-tool.md"
+        );
+        assert_eq!(
+            embedded["inputSchema"], documented["inputSchema"],
+            "the input schema drifted from docs/mcp-tool.md"
+        );
+    }
 
     #[test]
     fn the_tool_definition_parses_and_names_the_tool() {
