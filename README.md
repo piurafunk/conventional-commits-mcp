@@ -73,6 +73,9 @@ are configurable.
               └───── spec (CC v1.0.0) ────┘
 ```
 
+- The **core service API** (`format_and_validate` in `ccmcp-core`) is the
+  single entry point both transports call; the MCP tool contract it exposes
+  is documented in [`docs/mcp-tool.md`](docs/mcp-tool.md).
 - **Laravel Rust** provides the HTTP server. `laravel/boost` has no Rust
   port, so MCP-over-HTTP is implemented directly.
 - An **Artisan-style CLI command** serves MCP over STDIO for anyone who
