@@ -7,6 +7,12 @@
 //! location — and the caller chooses whether an error blocks a merge, a
 //! warning is printed, or nothing happens at all.
 //!
+//! Two entry points exist because callers arrive with different shapes.
+//! [`validate`] checks the structured model, which is what a caller sending
+//! discrete fields gets. [`validate_text`] takes the raw message, parses it,
+//! validates the result, and folds the parser's [`ParseNote`]s into the same
+//! list, so a caller never has to reconcile two reporting formats.
+//!
 //! ## Codes
 //!
 //! Codes are a stable public API: consumers match on them, so a published
@@ -41,6 +47,7 @@
 use std::fmt;
 
 use crate::message::{CommitMessage, Footer};
+use crate::parse::{ParseNote, parse};
 
 /// How much a diagnostic matters, as data rather than as a decision.
 ///
@@ -241,6 +248,21 @@ pub fn validate(message: &CommitMessage, options: &Options) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// Parse a raw message and validate it in one step.
+///
+/// Structural problems only visible in the raw text — a missing blank line, a
+/// footer block glued to the body — come first, then the field-level
+/// diagnostics from [`validate`].
+#[must_use]
+pub fn validate_text(input: &str, options: &Options) -> Vec<Diagnostic> {
+    let parsed = parse(input);
+    let mut diagnostics: Vec<Diagnostic> = parsed.notes.iter().filter_map(diagnostic_for_note).collect();
+
+    diagnostics.extend(validate(&parsed.message, options));
+
+    diagnostics
+}
+
 fn header_diagnostics(message: &CommitMessage, options: &Options, diagnostics: &mut Vec<Diagnostic>) {
     let header = &message.header;
 
@@ -363,6 +385,29 @@ fn coauthor_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnosti
                 coauthor.value.trim()
             ),
         ));
+    }
+}
+
+/// The diagnostic for a parse note, or `None` when a field-level rule already
+/// reports the same problem.
+///
+/// A header with no `type: subject` structure parses to a header with no
+/// type, so [`Code::MissingType`] covers it and a note-driven duplicate would
+/// only report one defect twice.
+fn diagnostic_for_note(note: &ParseNote) -> Option<Diagnostic> {
+    match note {
+        ParseNote::MissingType => None,
+        ParseNote::MissingBlankLineAfterHeader => Some(report(
+            Code::MissingBlankLineAfterHeader,
+            Location::Message,
+            "The body starts on the line after the header; the specification requires one blank \
+             line between them.",
+        )),
+        ParseNote::MissingBlankLineBeforeFooters => Some(report(
+            Code::MissingBlankLineBeforeFooters,
+            Location::Message,
+            "The footers are not separated from the body by a blank line.",
+        )),
     }
 }
 
