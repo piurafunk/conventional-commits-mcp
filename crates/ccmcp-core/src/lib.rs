@@ -7,8 +7,10 @@
 //! Serialization support is opt-in via the `serde` feature, so consumers that
 //! only need the model without JSON pull in no dependencies at all.
 
+pub mod format;
 pub mod message;
 pub mod parse;
 
+pub use format::format;
 pub use message::{Coauthor, CommitMessage, Footer, Header};
 pub use parse::{ParseNote, ParsedMessage, parse};
