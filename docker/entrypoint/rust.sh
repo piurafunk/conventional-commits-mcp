@@ -1,15 +1,32 @@
 #!/bin/sh
 # Build the workspace, make sure the app has a .env and an encryption key,
-# then exec the app binary with the service's command.
+# then run the app binary with the service's command.
 #
-# A compile failure prints the errors and exits the container. Compose runs
-# these services with restart: "no", so a broken build never restarts into
-# the same failure — fix the errors, then `docker compose restart <service>`.
+# WATCH=true (set by the `app` and `queue` compose services) turns the
+# container into a dev watcher: cargo-watch rebuilds and restarts the
+# command on every source change, and a compile failure prints the errors
+# and waits for the next change — the container never exits and never
+# restarts into the same broken state. Fix the code and the next rebuild
+# recovers; nothing needs a manual restart.
+#
+# Without WATCH, a compile failure prints the errors and exits the
+# container. Compose runs these services with restart: "no", so a broken
+# build never restarts into the same failure.
 set -eu
 
 cd /app
 
-if ! cargo build; then
+watch=false
+if [ "${WATCH:-false}" = "true" ]; then
+    watch=true
+fi
+
+if [ "$watch" = true ]; then
+    # Warm the workspace up front so the key generation below can run the
+    # binary, but a broken first build must not kill the container —
+    # cargo-watch reports the same errors on its first run, then waits.
+    cargo build || echo "Build failed — fix the errors above; cargo-watch rebuilds on the next change." >&2
+elif ! cargo build; then
     echo "" >&2
     echo "Build failed — fix the errors above, then run: docker compose restart <service>" >&2
     exit 1
@@ -17,12 +34,14 @@ fi
 
 # First run on a fresh checkout: seed .env from the template — atomically,
 # so the parallel rust services never read a half-written file — and mint
-# an encryption key once. An APP_KEY already in the environment or .env wins.
+# an encryption key once. An APP_KEY already in the environment or .env
+# wins. The `migrate` service normally seeds this first; skip the key
+# generation when a broken watch-mode build left no binary behind.
 if [ ! -f .env ] && [ -f .env.example ]; then
     cp .env.example .env.ccmcp-tmp
     mv .env.ccmcp-tmp .env
 fi
-if [ -z "${APP_KEY:-}" ] && [ -f .env ] && ! grep -q '^APP_KEY=..' .env; then
+if [ -z "${APP_KEY:-}" ] && [ -f .env ] && ! grep -q '^APP_KEY=..' .env && [ -x ./target/debug/ccmcp ]; then
     ./target/debug/ccmcp key:generate
 fi
 
@@ -30,6 +49,19 @@ fi
 # `docker compose exec`; every other command runs through the app binary.
 if [ "${1:-serve}" = "idle" ]; then
     exec sleep infinity
+fi
+
+if [ "$watch" = true ]; then
+    # cargo-watch rebuilds and restarts the command on source changes and
+    # stays alive through build failures. It watches the whole repository,
+    # so the generated and volume-backed directories are ignored
+    # explicitly: .gitignore rules do not apply here because the
+    # bind-mounted checkout's .git file points outside the container, and
+    # cargo would otherwise treat the node_modules volume, the Vite output,
+    # and the runtime logs as source changes.
+    exec cargo watch --why \
+        -i node_modules -i public/build -i .vite -i bootstrap/ssr -i storage \
+        -x "run -- $*"
 fi
 
 exec ./target/debug/ccmcp "$@"
