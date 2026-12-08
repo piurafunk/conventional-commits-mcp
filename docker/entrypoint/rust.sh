@@ -68,14 +68,16 @@ fi
 
 if [ "$watch" = true ]; then
     # cargo-watch rebuilds and restarts the command on source changes and
-    # stays alive through build failures. It watches the whole repository,
-    # so the generated and volume-backed directories are ignored
-    # explicitly: .gitignore rules do not apply here because the
-    # bind-mounted checkout's .git file points outside the container, and
-    # cargo would otherwise treat the node_modules volume, the Vite output,
-    # and the runtime logs as source changes.
+    # stays alive through build failures. It watches only the Rust build
+    # inputs, so frontend, npm-manifest, and docs edits don't restart the
+    # server — a spurious restart would also queue behind whatever cargo
+    # build holds the workspace lock. An allowlist rather than an ignore
+    # list because .gitignore rules do not apply here: the bind-mounted
+    # checkout's .git file points outside the container. Add new top-level
+    # Rust inputs to the -w list when they appear.
     exec cargo watch --why \
-        -i node_modules -i public/build -i .vite -i bootstrap/ssr -i storage \
+        -w src -w crates -w database \
+        -w Cargo.toml -w Cargo.lock -w build.rs -w .cargo -w rust-toolchain.toml \
         -x "run -- $*"
 fi
 

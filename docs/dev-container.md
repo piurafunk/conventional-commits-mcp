@@ -77,10 +77,12 @@ Nothing needs a manual restart — every watch rebuilds on change:
   entrypoint runs the service command under it when `WATCH=true` (set for
   these two services in `compose.yaml`). On a build failure cargo-watch
   prints the compiler errors and waits for the next change — no exit, no
-  restart loop. It ignores `node_modules/`, `public/build/`, `.vite/`,
-  `bootstrap/ssr/`, and `storage/` explicitly, because `.gitignore` rules
-  do not apply to the bind-mounted checkout: its `.git` file points
-  outside the container.
+  restart loop. It watches only the Rust build inputs — `src/`, `crates/`,
+  `database/`, the Cargo manifests, `build.rs`, `.cargo/`, and
+  `rust-toolchain.toml` — so frontend, npm-manifest, and docs edits don't
+  restart the server (an allowlist rather than an ignore list, because
+  `.gitignore` rules don't apply to the bind-mounted checkout: its `.git`
+  file points outside the container).
 - **Node (`node`)**: the entrypoint keeps the Vite watch build in the
   foreground and polls `package.json`/`package-lock.json` in the
   background; a manifest change runs `npm ci` and touches the Vite entry
