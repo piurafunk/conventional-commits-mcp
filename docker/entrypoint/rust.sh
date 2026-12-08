@@ -32,6 +32,21 @@ elif ! cargo build; then
     exit 1
 fi
 
+# A cold start builds the workspace in every rust container at once
+# against the shared target volume, so the binary may still be getting
+# linked by another service when we need to run it — exec fails with a
+# transient "Text file busy" and the service dies before the app ever
+# starts. Wait for the binary to run (bounded, so a genuinely broken
+# binary still surfaces; skipped when a broken watch-mode build left no
+# binary at all) before using it.
+if [ -x ./target/debug/ccmcp ]; then
+    tries=0
+    while [ "$tries" -lt 60 ] && ! ./target/debug/ccmcp --version >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        sleep 1
+    done
+fi
+
 # First run on a fresh checkout: seed .env from the template — atomically,
 # so the parallel rust services never read a half-written file — and mint
 # an encryption key once. An APP_KEY already in the environment or .env
