@@ -17,7 +17,8 @@
 //! pre-JSON-RPC rejections — `-32700`, `415`, `405` — surface as HTTP
 //! errors. A frame that owes no reply, such as a bare notification,
 //! gets an empty `202`. Streaming (`text/event-stream`) and sessions
-//! are deferred to #25.
+//! were considered and rejected: there is no long-running work to
+//! stream, so there is nothing for a session to carry.
 
 use laravel::http::{IntoResponse, Json, Next, Request, Response, StatusCode, header, middleware};
 use serde_json::{Value, json};
