@@ -122,6 +122,27 @@ pub enum Code {
 }
 
 impl Code {
+    /// Every published code, in ascending order.
+    ///
+    /// This is the list the diagnostics reference transcribes, so a new
+    /// variant has to be added here as well as to the exhaustive matches in
+    /// [`Code::as_str`] and [`Code::severity`], which is where the compiler
+    /// will point first.
+    pub const ALL: &[Self] = &[
+        Self::MissingBlankLineAfterHeader,
+        Self::MissingBlankLineBeforeFooters,
+        Self::MissingType,
+        Self::MissingSubject,
+        Self::SubjectTooLong,
+        Self::SubjectOverHardLimit,
+        Self::MarkerWithoutFooter,
+        Self::FooterWithoutMarker,
+        Self::MalformedFooterToken,
+        Self::BreakingFooterNotUppercase,
+        Self::EmptyFooterValue,
+        Self::MalformedCoAuthor,
+    ];
+
     /// The severity every diagnostic with this code carries.
     ///
     /// Severity belongs to the code rather than to the call site, so one rule
