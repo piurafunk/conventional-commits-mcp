@@ -73,6 +73,7 @@ listed in the [diagnostics reference](docs/diagnostics.md).
 | [Tool contract](docs/mcp-tool.md) | The `format_and_validate` input schema and output shape |
 | [Examples](docs/examples.md) | Structured input, raw-message input, and real responses with diagnostics |
 | [HTTP design](docs/mcp-http.md) | The endpoint's design decisions and their rationale |
+| [Dev container stack](docs/dev-container.md) | The Alpine Docker Compose stack for development — no local Rust or Node toolchain required |
 
 ## Architecture
 
@@ -213,12 +214,20 @@ which wins over the environment.
 
 ## Getting started
 
-To work on CCMCP itself:
+To work on CCMCP itself, with a local toolchain:
 
 ```shell
 cp .env.example .env      # then set DATABASE_URL
 laravel migrate
 laravel dev               # app, queue worker, and Vite in one command
+```
+
+Or with Docker — the [dev container stack](docs/dev-container.md) brings up
+Postgres, the server, a queue worker, the asset builder, and a `laravel`
+command container, with no local Rust or Node installation:
+
+```shell
+docker compose up -d --build
 ```
 
 Checks used by CI:
