@@ -1,0 +1,101 @@
+//! The published diagnostics reference must not drift from the validator.
+//!
+//! `docs/diagnostics.md` is the contract's published form: consumers read the
+//! `CCnnn` table there to learn which codes exist and how loudly each one
+//! speaks. This test reads that table out of the markdown and compares it
+//! structurally against [`Code::ALL`], so a new code or a changed severity
+//! fails CI until the doc follows. Comparison is structural, not byte-for-byte:
+//! the doc may reflow, re-word, or re-order freely.
+
+use std::collections::BTreeMap;
+
+use app::ccmcp_spec::{Code, Severity};
+
+/// Splits a markdown pipe-table row into its cells, or `None` for any other
+/// line. Backticks are stripped so `` `CC001` `` and `CC001` read the same.
+fn cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix('|')?.strip_suffix('|')?;
+
+    Some(
+        inner
+            .split('|')
+            .map(|cell| cell.trim().trim_matches('`').to_string())
+            .collect(),
+    )
+}
+
+/// Whether a row is the `|---|---|` rule under a header.
+fn is_rule(row: &[String]) -> bool {
+    !row.is_empty()
+        && row
+            .iter()
+            .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':'))
+}
+
+/// Is this the published code cell — `CC` and exactly three digits?
+fn is_code(cell: &str) -> bool {
+    let Some(digits) = cell.strip_prefix("CC") else {
+        return false;
+    };
+    digits.len() == 3 && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The code-to-severity table published in `docs/diagnostics.md`.
+fn documented_codes() -> BTreeMap<String, Severity> {
+    let doc = include_str!("../docs/diagnostics.md");
+    let mut documented = BTreeMap::new();
+
+    for line in doc.lines() {
+        let Some(row) = cells(line).filter(|row| !is_rule(row)) else {
+            continue;
+        };
+        let (Some(code), Some(severity)) = (row.first(), row.get(1)) else {
+            continue;
+        };
+        if !is_code(code) {
+            continue;
+        }
+
+        let severity = match severity.to_ascii_lowercase().as_str() {
+            "error" => Severity::Error,
+            "warning" => Severity::Warning,
+            "info" => Severity::Info,
+            other => panic!(
+                "docs/diagnostics.md gives {code} the severity {other:?}, which is not one of error, warning, info"
+            ),
+        };
+
+        let existing = documented.insert(code.to_string(), severity);
+        assert!(existing.is_none(), "docs/diagnostics.md lists {code} twice");
+    }
+
+    assert!(!documented.is_empty(), "docs/diagnostics.md publishes no CCnnn table");
+    documented
+}
+
+#[test]
+fn the_published_codes_table_matches_the_validator() {
+    let documented = documented_codes();
+    let published: BTreeMap<&str, Severity> = Code::ALL.iter().map(|code| (code.as_str(), code.severity())).collect();
+
+    for (code, severity) in &published {
+        match documented.get(*code) {
+            None => panic!(
+                "{code} is a published code but docs/diagnostics.md does not list it; \
+                 add a row to its CCnnn table"
+            ),
+            Some(documented) => assert_eq!(
+                documented, severity,
+                "docs/diagnostics.md gives {code} a different severity than Code::severity()"
+            ),
+        }
+    }
+
+    for code in documented.keys() {
+        assert!(
+            published.contains_key(code.as_str()),
+            "docs/diagnostics.md lists {code}, which is no longer a Code variant"
+        );
+    }
+}
