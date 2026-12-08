@@ -2,10 +2,11 @@
 
 This document settles the design decisions for the Streamable HTTP
 transport (issue #22). It began as a design spike; issue #24 implemented
-the JSON-only slice described here, and the deferred decisions (sessions
-and SSE streaming) belong to #25. The STDIO transport (`src/mcp/`) and
-the tool contract (`docs/mcp-tool.md`) are the baseline every decision
-below aligns with.
+the endpoint described here, and this document is its complete design
+record. Sessions and SSE streaming were considered alongside it and
+rejected, not deferred — #25 was closed as not planned. The STDIO
+transport (`src/mcp/`) and the tool contract (`docs/mcp-tool.md`) are
+the baseline every decision below aligns with.
 
 Framework citations refer to the docs bundled with `laravel-rust` 0.2.0
 (`routing.md`, `handlers.md`, `requests.md`, `responses.md`,
@@ -17,7 +18,7 @@ Framework citations refer to the docs bundled with `laravel-rust` 0.2.0
 | --- | --- |
 | Raw body access for `-32700` | Route middleware calls `load_input()` and intercepts the parse failure; the handler then reads exact bytes with `request.content()` (see [Raw body access](#raw-body-access)). |
 | Sessions | **Stateless**: no `Mcp-Session-Id`, no `DELETE` termination (see [Stateless vs. session-bearing](#stateless-vs-session-bearing)). |
-| Content negotiation | `application/json` responses only for now; SSE on POST and the GET stream land with #25 (see [Content negotiation](#content-negotiation)). |
+| Content negotiation | `application/json` responses only — decided; SSE on POST and a GET stream were considered and rejected (see [Content negotiation](#content-negotiation)). |
 | Endpoint path | `POST /api/mcp`, defined in `src/routes/api.rs` (see [Endpoint path](#endpoint-path)). |
 | Error mapping | Same split as STDIO: protocol violations are JSON-RPC errors, tool failures are `isError` results (see [Error mapping](#error-mapping)). |
 | Framing reuse | Reuse `handle_frame` as-is; no extraction needs to land first (see [Framing reuse](#framing-reuse)). |
@@ -103,12 +104,16 @@ nothing for a session to hold: one tool, pure and stateless, funneling
 into `service::format_and_validate`. `initialize` can answer with the
 same static capability document on every call.
 
-What statelessness gives up, concretely:
+Sessions were considered and rejected rather than deferred. They existed
+in the spec to support streaming and resume, and CCMCP offers neither:
+streaming would only benefit a long-running task, and CCMCP is pure,
+synchronous spec logic over a message already in hand — there is nothing
+to stream, and therefore nothing for a session to carry. What
+statelessness gives up, concretely — all of it settled as rejected:
 
-- **Server-initiated messages over a persistent GET stream.** Out of
-  scope anyway until #25, and #25 can still stream SSE *as the POST
-  response* without sessions; only the GET-side stream and resume
-  tokens need a session.
+- **Server-initiated messages over a persistent GET stream.** Only the
+  GET-side stream and resume tokens would ever need a session, and both
+  go with the rejected streaming idea.
 - **Cross-request state** (progress notifications tied to a call,
   sampling results, roots). CCMCP declares no such capability.
 - **Spec session lifecycle** (`Mcp-Session-Id` header echo, `404` on
@@ -118,9 +123,9 @@ What statelessness gives up, concretely:
 
 Statelessness also sidesteps a framework interaction worth recording:
 Laravel saves the session *after* the handler returns and *before* the
-response body is sent, so any future streaming work would have to keep
-session mutations in the handler. A stateless endpoint never touches
-that machinery — and the session middleware belongs to the `web` group
+response body is sent, so any streaming work would have to keep session
+mutations in the handler. A stateless endpoint never touches that
+machinery — and the session middleware belongs to the `web` group
 regardless, which this endpoint will not be in.
 
 Revisit only if a capability that needs server state is added.
@@ -130,17 +135,20 @@ Revisit only if a capability that needs server state is added.
 MCP clients send `Accept: application/json, text/event-stream` on POST.
 A server may answer either type.
 
-**Decision: JSON-only for the first HTTP slice.** The endpoint always
-answers `Content-Type: application/json` with a single JSON-RPC
-response frame. `text/event-stream` responses, the GET stream, and
-resume semantics are deferred to #25, where the framework's streaming
-APIs (`laravel::http::Streamed`, `laravel::http::sse::EventStream` —
-both confirmed present in `responses.md`) come into play.
+**Decision: JSON-only — settled, not a placeholder.** The endpoint
+always answers `Content-Type: application/json` with a single JSON-RPC
+response frame. SSE was considered and rejected along with sessions:
+the endpoint has no long-running work to stream, so `text/event-stream`
+responses, the GET stream, and resume semantics are out of scope
+permanently, not pending. (The framework does offer streaming APIs —
+`laravel::http::Streamed`, `laravel::http::sse::EventStream`, per
+`responses.md` — should that ever change, but nothing planned will
+need them.)
 
-Because the answer is always JSON, there is nothing to negotiate yet:
-no `406`, no `Vary`. When #25 arrives, the framework already offers the
-negotiation helpers — `request.prefers(..)` and `request.wants_json()`
-(`requests.md`, content negotiation) — so the switch is additive.
+Because the answer is always JSON, there is nothing to negotiate:
+no `406`, no `Vary`. The framework's negotiation helpers
+(`request.prefers(..)`, `request.wants_json()` — `requests.md`, content
+negotiation) go unused.
 
 ## Endpoint path
 
@@ -152,8 +160,8 @@ negotiation helpers — `request.prefers(..)` and `request.wants_json()`
   `web` group (`PreventRequestForgery` is a `web`-group middleware; the
   `api` group carries no CSRF token requirement, so MCP clients need no
   token dance).
-- The `/api` prefix leaves room for later subpaths (#25 may add
-  `/api/mcp` variants) without colliding with the Inertia web surface.
+- The `/api` prefix leaves room for later subpaths without colliding
+  with the Inertia web surface.
 - The default CORS policy already covers `api/*` (see [CORS](#cors)).
 
 `GET` and `DELETE` on the path answer `405` while the server is
