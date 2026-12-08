@@ -1,0 +1,10 @@
+# Build contexts only carry the Dockerfiles and entrypoint scripts; the
+# repository itself is bind-mounted at runtime. Keep bulky or machine-local
+# directories out of the context.
+.env
+.git
+node_modules
+public/build
+public/hot
+storage
+target
