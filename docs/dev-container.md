@@ -17,9 +17,9 @@ That brings up the whole stack:
 |---|---|
 | `postgres` | `postgres:18-alpine` — the same image CI uses. The app's default sessions, cache, and queue all run on the database, and `migrate` needs a real server, so the dev stack includes one. Redis is not needed with the default `.env` settings. |
 | `migrate` | One-shot: runs the migrations, then exits. On a fresh checkout it also seeds `.env` from `.env.example` and generates `APP_KEY`. |
-| `app` | Builds and serves the HTTP server (and the MCP endpoint) on <http://localhost:8000>. |
-| `queue` | Builds and runs the queue worker (`queue:work`). |
-| `node` | Installs frontend dependencies and builds the Inertia/Vite assets, then keeps rebuilding them while you edit. |
+| `app` | Builds, serves, and watches the HTTP server (and the MCP endpoint) on <http://localhost:8000> — it rebuilds and restarts on Rust source changes. |
+| `queue` | Builds, runs, and watches the queue worker (`queue:work`) the same way. |
+| `node` | Installs frontend dependencies and builds the Inertia/Vite assets, keeps rebuilding them while you edit, and reinstalls when `package.json` or `package-lock.json` changes. |
 | `laravel` | The command container: a warm Rust workspace with the `laravel` CLI, idling so you can `docker compose exec` into it. |
 
 Startup order is handled by health checks and dependencies: `app` and `queue`
@@ -59,21 +59,47 @@ with `docker compose run --rm --entrypoint sh app`).
 
 ### Iterating
 
-- **Frontend**: nothing to do — the `node` container watches `resources/`
-  and rebuilds; the server picks up the new manifest on the next request.
-- **Backend**: the containers do not watch Rust sources. After a change,
-  `docker compose restart app` (and `queue` if it matters) — the rebuild is
+Nothing needs a manual restart — every watch rebuilds on change:
+
+- **Frontend**: the `node` container watches `resources/` and rebuilds;
+  the server picks up the new manifest on the next request.
+- **Backend**: `app` and `queue` run under `cargo-watch`, which rebuilds
+  and restarts them on every Rust source change. The rebuild is
   incremental because the Cargo caches live in volumes.
-- **Dependency changes**: after `package-lock.json` moves, the `node`
-  container reinstalls on its next start; force it sooner with
-  `docker compose exec node npm ci`.
+- **Dependency changes**: a change to `package.json` or
+  `package-lock.json` triggers `npm ci` in the `node` container, and the
+  asset build rebuilds against the fresh dependencies. Force it sooner
+  with `docker compose exec node npm ci`.
+
+### How the watchers work
+
+- **Rust (`app`, `queue`)**: the rust image carries `cargo-watch`, and the
+  entrypoint runs the service command under it when `WATCH=true` (set for
+  these two services in `compose.yaml`). On a build failure cargo-watch
+  prints the compiler errors and waits for the next change — no exit, no
+  restart loop. It ignores `node_modules/`, `public/build/`, `.vite/`,
+  `bootstrap/ssr/`, and `storage/` explicitly, because `.gitignore` rules
+  do not apply to the bind-mounted checkout: its `.git` file points
+  outside the container.
+- **Node (`node`)**: the entrypoint keeps the Vite watch build in the
+  foreground and polls `package.json`/`package-lock.json` in the
+  background; a manifest change runs `npm ci` and touches the Vite entry
+  so the rebuild picks up the new dependencies. A failed install prints
+  its errors and retries on the next manifest change.
+- **One-off commands**: `docker compose run` on `app` or `queue` inherits
+  the service's `WATCH=true` and would watch instead of exiting — pass
+  `-e WATCH=false`, or use the `laravel` container, for one-offs.
 
 ### Failures are deliberate
 
-Containers never restart into the same broken state: a compile or npm failure
-prints the errors in `docker compose logs <service>` and the container exits;
-compose is configured with `restart: "no"` everywhere. Fix the errors, then
-`docker compose restart <service>`.
+Nothing restarts into the same broken state: compose is configured with
+`restart: "no"` everywhere. The watchers never exit on failure — a compile
+error in `app`/`queue` or a failed `npm ci` in `node` prints the errors in
+`docker compose logs <service>` and waits for the next change, so fixing
+the code is enough. A watched process that crashes at runtime also stays
+down until the next source change revives it. The one-shot services
+(`migrate`, and any first-start failure) print the errors and exit; fix
+them, then `docker compose restart <service>`.
 
 ### Tearing down
 
