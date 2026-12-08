@@ -20,6 +20,14 @@ RUN rustup toolchain install stable --profile minimal --component rustfmt,clippy
 RUN curl -fsSL https://laravel.com/install.sh | sh \
     && ln -s /root/.laravel/bin/laravel /usr/local/bin/laravel
 
+# cargo-watch drives the dev stack's watch-and-rebuild loop for the `app`
+# and `queue` services (see docker/entrypoint/rust.sh). It installs with a
+# scratch CARGO_HOME and an explicit --root so the binary lands in
+# /usr/local/bin — an image layer — instead of /usr/local/cargo, which the
+# cargo-home volume shadows on volumes created before this tool existed.
+RUN CARGO_HOME=/tmp/cargo-watch-home cargo install cargo-watch --locked --root /usr/local \
+    && rm -rf /tmp/cargo-watch-home
+
 WORKDIR /app
 COPY docker/entrypoint/rust.sh /usr/local/bin/ccmcp-rust
 RUN chmod +x /usr/local/bin/ccmcp-rust

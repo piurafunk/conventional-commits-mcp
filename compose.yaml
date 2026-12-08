@@ -3,9 +3,11 @@
 # server and a queue worker against Postgres, and leaves a warm `laravel`
 # command container for `docker compose exec laravel laravel <command>`.
 #
-# Every service exits cleanly on a compile or build failure — nothing here
-# restarts into the same broken state. Fix the errors, then
-# `docker compose restart <service>`. See docs/dev-container.md.
+# The `app` and `queue` services watch the Rust sources and rebuild on
+# change (WATCH=true): a compile failure prints the errors and the watcher
+# stays alive — fix the code and the next change recovers, no manual
+# restart. Nothing here restart-loops: compose runs every service with
+# restart: "no". See docs/dev-container.md.
 
 name: ccmcp
 
@@ -64,7 +66,10 @@ services:
         command: ['serve', '--host', '0.0.0.0']
         ports:
             - '8000:8000'
-        environment: *rust-environment
+        environment:
+            <<: *rust-environment
+            # Rebuild and restart the server on source changes.
+            WATCH: 'true'
         volumes: *rust-volumes
         depends_on:
             postgres:
@@ -78,7 +83,10 @@ services:
             context: .
             dockerfile: docker/rust.Dockerfile
         command: ['queue:work']
-        environment: *rust-environment
+        environment:
+            <<: *rust-environment
+            # Rebuild and restart the worker on source changes.
+            WATCH: 'true'
         volumes: *rust-volumes
         depends_on:
             postgres:
