@@ -39,7 +39,10 @@ pub fn format(message: &CommitMessage) -> String {
 }
 
 /// The header line, or `None` when the header carries nothing to say.
-fn format_header(header: &Header) -> Option<String> {
+///
+/// Shared with [`crate::pull_request`], whose title is a commit header with an
+/// optional `Draft:` prefix in front of it.
+pub(crate) fn format_header(header: &Header) -> Option<String> {
     let r#type = trimmed(header.r#type.as_deref());
     let scope = trimmed(header.scope.as_deref());
     let subject = trimmed(Some(header.subject.as_str())).unwrap_or("");
@@ -176,7 +179,10 @@ fn wrap(text: &str) -> String {
 }
 
 /// The trailer block, or `None` when there are no trailers to emit.
-fn format_trailers(footers: &[Footer], coauthors: &[Coauthor]) -> Option<String> {
+///
+/// Shared with [`crate::pull_request`], whose footers and co-authors are the
+/// same trailer shapes.
+pub(crate) fn format_trailers(footers: &[Footer], coauthors: &[Coauthor]) -> Option<String> {
     let lines = footers
         .iter()
         .map(|footer| trailer(&footer.token, &footer.value))
