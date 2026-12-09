@@ -70,7 +70,7 @@ listed in the [diagnostics reference](docs/diagnostics.md).
 | Document | What it covers |
 |---|---|
 | [Diagnostics reference](docs/diagnostics.md) | Every `CCnnn` and `PRnnn` code, its severity, and its meaning — the table consumers match on |
-| [Tool contract](docs/mcp-tool.md) | The `format_and_validate` input schema and output shape |
+| [Tool contract](docs/mcp-tool.md) | The `format_and_validate` and `format_and_validate_pull_request` input schemas and output shapes |
 | [Examples](docs/examples.md) | Structured input, raw-message input, and real responses with diagnostics |
 | [HTTP design](docs/mcp-http.md) | The endpoint's design decisions and their rationale |
 | [Dev container stack](docs/dev-container.md) | The Alpine Docker Compose stack for development — no local Rust or Node toolchain required |
@@ -119,10 +119,11 @@ exposed to the core crate as `app::ccmcp_spec`.
 
 ## Usage
 
-Both transports serve the same server: one tool, `format_and_validate`, with
-the contract in [`docs/mcp-tool.md`](docs/mcp-tool.md) and worked requests and
-responses in [`docs/examples.md`](docs/examples.md). Pick whichever your client
-speaks.
+Both transports serve the same server: two tools, `format_and_validate` for
+commit messages and `format_and_validate_pull_request` for pull requests, with
+their contracts in [`docs/mcp-tool.md`](docs/mcp-tool.md) and worked requests
+and responses in [`docs/examples.md`](docs/examples.md). Pick whichever your
+client speaks, then whichever tool matches the unit of work in hand.
 
 ### STDIO
 

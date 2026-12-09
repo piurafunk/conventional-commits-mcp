@@ -11,7 +11,7 @@
 //! Implemented: `initialize`, `notifications/initialized`, `ping`,
 //! `tools/list`, and `tools/call`. Everything else is refused with
 //! `-32601 Method not found`. Resources, prompts, sampling, roots, and
-//! completions are deliberately absent: CCMCP exposes exactly one tool and
+//! completions are deliberately absent: CCMCP exposes two tools and
 //! declares no other capability, so there is nothing for those methods to
 //! serve. Batch requests are not supported — the MCP specification dropped
 //! them — and an array frame is rejected as an invalid request.
@@ -30,12 +30,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ccmcp_spec::{
-    Coauthor, Footer, Options,
+    Coauthor, Description, Footer, Options,
+    pull_request::service::{PullRequestServiceRequest, format_and_validate_pull_request},
     service::{ServiceRequest, format_and_validate},
 };
 
 use super::config::Config;
-use super::tool::tool_definition;
+use super::tool::tool_definitions;
 
 /// The protocol version this server speaks when the client does not name
 /// one we support.
@@ -101,7 +102,7 @@ pub fn handle_frame(frame: &str, config: &Config) -> Option<Value> {
             Err((code, message)) => Some(error_response(id, code, message)),
         },
         "ping" => Some(success_response(id, json!({}))),
-        "tools/list" => Some(success_response(id, json!({ "tools": [tool_definition()] }))),
+        "tools/list" => Some(success_response(id, json!({ "tools": tool_definitions() }))),
         "tools/call" => match call_tool(&params, config) {
             Ok(result) => Some(success_response(id, result)),
             Err((code, message)) => Some(error_response(id, code, message)),
@@ -140,34 +141,56 @@ fn initialize(params: &Value) -> Result<Value, (i64, String)> {
     }))
 }
 
-/// Run one `tools/call`.
+/// Run one `tools/call`, dispatching on the tool name.
+///
+/// Both tools share the shape of a call — arguments in, a serialized service
+/// response out — so the only thing that differs per name is which arguments
+/// struct to deserialize and which service entry point to run.
 fn call_tool(params: &Value, config: &Config) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| (INVALID_PARAMS, "tools/call requires a tool name.".to_string()))?;
-
-    if name != "format_and_validate" {
-        return Err((
-            INVALID_PARAMS,
-            format!("Unknown tool: {name}. This server exposes only `format_and_validate`."),
-        ));
-    }
-
     let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-    let request = match serde_json::from_value::<ToolArguments>(arguments) {
-        Ok(arguments) => arguments,
-        Err(error) => return Ok(tool_error(&format!("Invalid arguments: {error}."))),
-    };
+    match name {
+        "format_and_validate" => {
+            let request = match serde_json::from_value::<ToolArguments>(arguments) {
+                Ok(arguments) => arguments,
+                Err(error) => return Ok(tool_error(&format!("Invalid arguments: {error}."))),
+            };
+            let request = match request.to_service_request(config) {
+                Ok(request) => request,
+                Err(message) => return Ok(tool_error(&message)),
+            };
 
-    let request = match request.to_service_request(config) {
-        Ok(request) => request,
-        Err(message) => return Ok(tool_error(&message)),
-    };
+            service_result(&format_and_validate(&request))
+        }
+        "format_and_validate_pull_request" => {
+            let request = match serde_json::from_value::<PullRequestToolArguments>(arguments) {
+                Ok(arguments) => arguments,
+                Err(error) => return Ok(tool_error(&format!("Invalid arguments: {error}."))),
+            };
+            let request = match request.to_service_request(config) {
+                Ok(request) => request,
+                Err(message) => return Ok(tool_error(&message)),
+            };
 
-    let response = format_and_validate(&request);
-    let text = serde_json::to_string(&response)
+            service_result(&format_and_validate_pull_request(&request))
+        }
+        other => Err((
+            INVALID_PARAMS,
+            format!(
+                "Unknown tool: {other}. This server exposes `format_and_validate` and \
+                 `format_and_validate_pull_request`."
+            ),
+        )),
+    }
+}
+
+/// Wrap a serialized service response as a tool result.
+fn service_result<T: serde::Serialize>(response: &T) -> Result<Value, (i64, String)> {
+    let text = serde_json::to_string(response)
         .map_err(|error| (INTERNAL_ERROR, format!("Could not serialize the response: {error}")))?;
 
     Ok(json!({ "content": [{ "type": "text", "text": text }] }))
@@ -200,7 +223,29 @@ struct ToolArguments {
     options: ToolOptions,
 }
 
+/// Resolve the limits one call will be judged by: the per-call overrides win,
+/// and every absent field falls back to the server configuration.
+fn limits(overrides: &ToolOptions, config: &Config) -> Result<Options, String> {
+    let options = Options {
+        subject_soft_limit: overrides
+            .subject_soft_limit
+            .unwrap_or(config.options.subject_soft_limit),
+        subject_hard_limit: overrides
+            .subject_hard_limit
+            .unwrap_or(config.options.subject_hard_limit),
+    };
+
+    if options.subject_soft_limit == 0 || options.subject_hard_limit == 0 {
+        return Err("Subject limits must be greater than zero.".into());
+    }
+
+    Ok(options)
+}
+
 /// Per-call limit overrides; every field falls back to the server config.
+///
+/// Both tools share this shape, though what it measures differs: the commit
+/// tool judges the subject, the pull request tool the whole title.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolOptions {
@@ -214,20 +259,7 @@ impl ToolArguments {
     /// Turn the arguments into a service request, filling absent limits
     /// from the server configuration.
     fn to_service_request(&self, config: &Config) -> Result<ServiceRequest, String> {
-        let options = Options {
-            subject_soft_limit: self
-                .options
-                .subject_soft_limit
-                .unwrap_or(config.options.subject_soft_limit),
-            subject_hard_limit: self
-                .options
-                .subject_hard_limit
-                .unwrap_or(config.options.subject_hard_limit),
-        };
-
-        if options.subject_soft_limit == 0 || options.subject_hard_limit == 0 {
-            return Err("Subject limits must be greater than zero.".into());
-        }
+        let options = limits(&self.options, config)?;
 
         Ok(ServiceRequest {
             message: self.message.clone(),
@@ -236,6 +268,57 @@ impl ToolArguments {
             breaking: self.breaking,
             subject: self.subject.clone(),
             body: self.body.clone(),
+            footers: self.footers.clone(),
+            coauthors: self.coauthors.clone(),
+            validate_only: self.validate_only,
+            options,
+        })
+    }
+}
+
+/// The `format_and_validate_pull_request` arguments, mirroring that tool
+/// schema in `docs/mcp-tool.md` field for field.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PullRequestToolArguments {
+    #[serde(default)]
+    pull_request: Option<String>,
+    #[serde(default, rename = "type")]
+    r#type: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    breaking: Option<bool>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    draft: Option<bool>,
+    #[serde(default)]
+    description: Option<Description>,
+    #[serde(default)]
+    footers: Option<Vec<Footer>>,
+    #[serde(default)]
+    coauthors: Option<Vec<Coauthor>>,
+    #[serde(default)]
+    validate_only: bool,
+    #[serde(default)]
+    options: ToolOptions,
+}
+
+impl PullRequestToolArguments {
+    /// Turn the arguments into a pull request service request, filling
+    /// absent limits from the server configuration.
+    fn to_service_request(&self, config: &Config) -> Result<PullRequestServiceRequest, String> {
+        let options = limits(&self.options, config)?;
+
+        Ok(PullRequestServiceRequest {
+            pull_request: self.pull_request.clone(),
+            r#type: self.r#type.clone(),
+            scope: self.scope.clone(),
+            breaking: self.breaking,
+            subject: self.subject.clone(),
+            draft: self.draft,
+            description: self.description.clone(),
             footers: self.footers.clone(),
             coauthors: self.coauthors.clone(),
             validate_only: self.validate_only,
@@ -326,14 +409,15 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_advertises_exactly_one_tool() {
+    fn tools_list_advertises_both_tools_in_a_stable_order() {
         let frame = request(json!(2), "tools/list", json!({}));
 
         let response = handle_frame(&frame, &config()).unwrap();
         let tools = response["result"]["tools"].as_array().unwrap();
 
-        assert_eq!(tools.len(), 1);
+        assert_eq!(tools.len(), 2);
         assert_eq!(tools[0]["name"], json!("format_and_validate"));
+        assert_eq!(tools[1]["name"], json!("format_and_validate_pull_request"));
     }
 
     #[test]
@@ -445,6 +529,11 @@ mod tests {
         let response = handle_frame(&frame, &config()).unwrap();
 
         assert_eq!(response["error"]["code"], json!(-32602));
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("format_and_validate") && message.contains("format_and_validate_pull_request"),
+            "the error should name both tools: {message}"
+        );
     }
 
     #[test]
