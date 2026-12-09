@@ -113,54 +113,6 @@ jobs:
                   Get-ChildItem 'C:\Program Files\PostgreSQL\17\data\log' -ErrorAction SilentlyContinue |
                       ForEach-Object { "== $($_.Name) =="; Get-Content $_.FullName -Tail 60 }
 
-    # The macOS arm64 runner pool has GitHub-wide capacity constraints: jobs
-    # can queue for ~15 minutes and then be cancelled before any step runs
-    # ("The job was not acquired by Runner of type hosted"). Keep the macOS
-    # coverage, but best-effort, so a capacity cancellation never blocks a
-    # merge. Re-run the job manually when it is cancelled.
-    rust-macos:
-        name: Rust (macos-latest)
-        runs-on: macos-latest
-        continue-on-error: true
-        env:
-            CARGO_TERM_COLOR: always
-            CARGO_INCREMENTAL: 0
-            # Override .cargo/config.toml's shared local build-dir for rust-cache...
-            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
-            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
-        steps:
-            - uses: actions/checkout@v7
-
-            - uses: dtolnay/rust-toolchain@stable
-
-            - uses: Swatinem/rust-cache@v2
-              with:
-                  key: macos-latest
-                  cache-on-failure: true
-
-            - name: Start PostgreSQL (macOS)
-              shell: bash
-              env:
-                  HOMEBREW_NO_AUTO_UPDATE: 1
-                  HOMEBREW_NO_INSTALL_CLEANUP: 1
-              run: |
-                  brew install postgresql@18
-                  brew services start postgresql@18
-                  bindir="$(brew --prefix)/opt/postgresql@18/bin"
-                  for _ in $(seq 1 30); do
-                      if "$bindir/pg_isready" -h 127.0.0.1 > /dev/null 2>&1; then
-                          break
-                      fi
-                      sleep 2
-                  done
-                  "$bindir/pg_isready" -h 127.0.0.1 || { echo "::error::PostgreSQL did not become ready"; exit 1; }
-                  "$bindir/createdb" -h 127.0.0.1 laravel
-                  # Homebrew's cluster trusts local connections as the runner user.
-                  echo "DATABASE_URL=postgres://runner@127.0.0.1:5432/laravel" >> "$GITHUB_ENV"
-
-            - name: Test
-              run: cargo test --workspace
-
     frontend:
         name: Frontend
         runs-on: ubuntu-latest
