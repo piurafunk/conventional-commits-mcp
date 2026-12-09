@@ -1,8 +1,8 @@
 //! The published diagnostics reference must not drift from the validator.
 //!
 //! `docs/diagnostics.md` is the contract's published form: consumers read the
-//! `CCnnn` table there to learn which codes exist and how loudly each one
-//! speaks. Two comparisons close the loop from a new `Code` variant to the
+//! `CCnnn`/`PRnnn` tables there to learn which codes exist and how loudly
+//! each one speaks. Two comparisons close the loop from a new `Code` variant to the
 //! published table, and neither is byte-for-byte — the doc may reflow,
 //! re-word, or re-order freely:
 //!
@@ -50,6 +50,17 @@ code_variants! {
     BreakingFooterNotUppercase,
     EmptyFooterValue,
     MalformedCoAuthor,
+    PrMissingBlankLineAfterTitle,
+    PrMissingBlankLineBeforeFooters,
+    PrDescriptionWithoutSections,
+    PrTitleOverSoftLimit,
+    PrTitleOverHardLimit,
+    PrTitleContainsMarkers,
+    PrTitleEndsWithPeriod,
+    PrMissingDescription,
+    PrMissingSummarySection,
+    PrMissingTestingSection,
+    PrMarkerWithoutBreakingSection,
 }
 
 /// Splits a markdown pipe-table row into its cells, or `None` for any other
@@ -74,9 +85,9 @@ fn is_rule(row: &[String]) -> bool {
             .all(|cell| !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':'))
 }
 
-/// Is this the published code cell — `CC` and exactly three digits?
+/// Is this the published code cell — `CC` or `PR`, and exactly three digits?
 fn is_code(cell: &str) -> bool {
-    let Some(digits) = cell.strip_prefix("CC") else {
+    let Some(digits) = cell.strip_prefix("CC").or_else(|| cell.strip_prefix("PR")) else {
         return false;
     };
     digits.len() == 3 && digits.chars().all(|c| c.is_ascii_digit())
@@ -111,7 +122,7 @@ fn documented_codes() -> BTreeMap<String, Severity> {
         assert!(existing.is_none(), "docs/diagnostics.md lists {code} twice");
     }
 
-    assert!(!documented.is_empty(), "docs/diagnostics.md publishes no CCnnn table");
+    assert!(!documented.is_empty(), "docs/diagnostics.md publishes no code table");
     documented
 }
 
@@ -144,7 +155,7 @@ fn the_published_codes_table_matches_the_validator() {
         match documented.get(*code) {
             None => panic!(
                 "{code} is a published code but docs/diagnostics.md does not list it; \
-                 add a row to its CCnnn table"
+                 add a row to its code table"
             ),
             Some(documented) => assert_eq!(
                 documented, severity,

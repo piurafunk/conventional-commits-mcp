@@ -13,6 +13,16 @@
 //! validates the result, and folds the parser's [`ParseNote`]s into the same
 //! list, so a caller never has to reconcile two reporting formats.
 //!
+//! Conventional Pull Requests are validated by the same machinery:
+//! [`crate::pull_request::validate::validate_pull_request`] checks the
+//! structured [`crate::PullRequest`] model, and
+//! [`crate::pull_request::validate::validate_pull_request_text`] parses and
+//! validates raw request text. A CPR title is a CC header, so a CPR rule that
+//! is literally a CC rule — a missing type, a malformed footer token — reuses
+//! the `CCnnn` codes below, and the `PRnnn` series carries the findings that
+//! are specific to pull requests. One [`Diagnostic`] type serves both
+//! specifications.
+//!
 //! ## Codes
 //!
 //! Codes are a stable public API: consumers match on them, so a published
@@ -43,10 +53,33 @@
 //! | `CC301` | error | Breaking-change footer is not spelled in uppercase. |
 //! | `CC302` | warning | Footer has an empty value. |
 //! | `CC400` | warning | Co-author is neither `Name <email>` nor a bare email. |
+//!
+//! Pull request findings carry the `PRnnn` series, grouped the same way:
+//!
+//! | Range | Part of the pull request |
+//! |---|---|
+//! | `PR0xx` | Structure: blank lines and `##` section headings |
+//! | `PR1xx` | Title: whole-title length, tracker keys, markers, and tags |
+//! | `PR2xx` | Description: the `Summary`, `Testing`, and `Breaking Changes` sections |
+//! | `PR3xx` | Footers (reserved: CPR footer shape rules reuse `CC3xx` and `CC4xx`) |
+//!
+//! | Code | Severity | Meaning |
+//! |---|---|---|
+//! | `PR001` | error | Description follows the title without a blank line. |
+//! | `PR002` | warning | Footer block is not separated from the description by a blank line. |
+//! | `PR003` | error | Description carries prose but no `##` section headings. |
+//! | `PR101` | warning | Whole title is over [`Options::subject_soft_limit`] (50 by default). |
+//! | `PR102` | error | Whole title is over [`Options::subject_hard_limit`] (72 by default). |
+//! | `PR110` | error | Title contains an issue tracker key, status marker, or tag. |
+//! | `PR111` | error | The title's description ends with a period. |
+//! | `PR200` | error | Pull request has no description. |
+//! | `PR201` | error | Description has no `Summary` section. |
+//! | `PR202` | warning | Description has no `Testing` section. |
+//! | `PR203` | error | Title is marked breaking but there is no `Breaking Changes` section. |
 
 use std::fmt;
 
-use crate::message::{CommitMessage, Footer};
+use crate::message::{Coauthor, CommitMessage, Footer};
 use crate::parse::{ParseNote, parse};
 
 /// How much a diagnostic matters, as data rather than as a decision.
@@ -119,6 +152,46 @@ pub enum Code {
     /// `CC400` — co-author is neither `Name <email>` nor a bare email.
     #[cfg_attr(feature = "serde", serde(rename = "CC400"))]
     MalformedCoAuthor,
+    /// `PR001` — the description follows the title without a blank line.
+    #[cfg_attr(feature = "serde", serde(rename = "PR001"))]
+    PrMissingBlankLineAfterTitle,
+    /// `PR002` — the footer block is not separated from the description.
+    #[cfg_attr(feature = "serde", serde(rename = "PR002"))]
+    PrMissingBlankLineBeforeFooters,
+    /// `PR003` — the description carries prose but no `##` section headings
+    /// (Description rule 1).
+    #[cfg_attr(feature = "serde", serde(rename = "PR003"))]
+    PrDescriptionWithoutSections,
+    /// `PR101` — the whole title is over [`Options::subject_soft_limit`]
+    /// (Title rule 8).
+    #[cfg_attr(feature = "serde", serde(rename = "PR101"))]
+    PrTitleOverSoftLimit,
+    /// `PR102` — the whole title is over [`Options::subject_hard_limit`]
+    /// (Title rule 8).
+    #[cfg_attr(feature = "serde", serde(rename = "PR102"))]
+    PrTitleOverHardLimit,
+    /// `PR110` — the title contains an issue tracker key, status marker, or
+    /// tag (Title rule 9).
+    #[cfg_attr(feature = "serde", serde(rename = "PR110"))]
+    PrTitleContainsMarkers,
+    /// `PR111` — the title's description ends with a period (Title rule 7).
+    #[cfg_attr(feature = "serde", serde(rename = "PR111"))]
+    PrTitleEndsWithPeriod,
+    /// `PR200` — the pull request has no description (Description rule 1).
+    #[cfg_attr(feature = "serde", serde(rename = "PR200"))]
+    PrMissingDescription,
+    /// `PR201` — the description has no `Summary` section (Description
+    /// rule 2).
+    #[cfg_attr(feature = "serde", serde(rename = "PR201"))]
+    PrMissingSummarySection,
+    /// `PR202` — the description has no `Testing` section (Description
+    /// rule 3).
+    #[cfg_attr(feature = "serde", serde(rename = "PR202"))]
+    PrMissingTestingSection,
+    /// `PR203` — the title is marked breaking but the description has no
+    /// `Breaking Changes` section (Description rule 4).
+    #[cfg_attr(feature = "serde", serde(rename = "PR203"))]
+    PrMarkerWithoutBreakingSection,
 }
 
 impl Code {
@@ -141,6 +214,17 @@ impl Code {
         Self::BreakingFooterNotUppercase,
         Self::EmptyFooterValue,
         Self::MalformedCoAuthor,
+        Self::PrMissingBlankLineAfterTitle,
+        Self::PrMissingBlankLineBeforeFooters,
+        Self::PrDescriptionWithoutSections,
+        Self::PrTitleOverSoftLimit,
+        Self::PrTitleOverHardLimit,
+        Self::PrTitleContainsMarkers,
+        Self::PrTitleEndsWithPeriod,
+        Self::PrMissingDescription,
+        Self::PrMissingSummarySection,
+        Self::PrMissingTestingSection,
+        Self::PrMarkerWithoutBreakingSection,
     ];
 
     /// The severity every diagnostic with this code carries.
@@ -154,11 +238,22 @@ impl Code {
             | Self::MissingSubject
             | Self::SubjectOverHardLimit
             | Self::MalformedFooterToken
-            | Self::BreakingFooterNotUppercase => Severity::Error,
+            | Self::BreakingFooterNotUppercase
+            | Self::PrMissingBlankLineAfterTitle
+            | Self::PrDescriptionWithoutSections
+            | Self::PrTitleOverHardLimit
+            | Self::PrTitleContainsMarkers
+            | Self::PrTitleEndsWithPeriod
+            | Self::PrMissingDescription
+            | Self::PrMissingSummarySection
+            | Self::PrMarkerWithoutBreakingSection => Severity::Error,
             Self::MissingBlankLineBeforeFooters
             | Self::SubjectTooLong
             | Self::EmptyFooterValue
-            | Self::MalformedCoAuthor => Severity::Warning,
+            | Self::MalformedCoAuthor
+            | Self::PrMissingBlankLineBeforeFooters
+            | Self::PrTitleOverSoftLimit
+            | Self::PrMissingTestingSection => Severity::Warning,
             Self::MarkerWithoutFooter | Self::FooterWithoutMarker => Severity::Info,
         }
     }
@@ -178,6 +273,17 @@ impl Code {
             Self::BreakingFooterNotUppercase => "CC301",
             Self::EmptyFooterValue => "CC302",
             Self::MalformedCoAuthor => "CC400",
+            Self::PrMissingBlankLineAfterTitle => "PR001",
+            Self::PrMissingBlankLineBeforeFooters => "PR002",
+            Self::PrDescriptionWithoutSections => "PR003",
+            Self::PrTitleOverSoftLimit => "PR101",
+            Self::PrTitleOverHardLimit => "PR102",
+            Self::PrTitleContainsMarkers => "PR110",
+            Self::PrTitleEndsWithPeriod => "PR111",
+            Self::PrMissingDescription => "PR200",
+            Self::PrMissingSummarySection => "PR201",
+            Self::PrMissingTestingSection => "PR202",
+            Self::PrMarkerWithoutBreakingSection => "PR203",
         }
     }
 }
@@ -190,10 +296,11 @@ impl fmt::Display for Code {
 
 /// Where in the message a diagnostic points.
 ///
-/// Locations name a field of [`CommitMessage`] rather than a span of text:
-/// the parser is deliberately tolerant and keeps no offsets, and a diagnostic
-/// pointing at a guessed range would be less useful than one naming the field
-/// the caller has to fix.
+/// Locations name a field of [`CommitMessage`] — or of the
+/// [`crate::PullRequest`] a pull request diagnostic describes — rather than a
+/// span of text: the parser is deliberately tolerant and keeps no offsets,
+/// and a diagnostic pointing at a guessed range would be less useful than one
+/// naming the field the caller has to fix.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Location {
@@ -263,8 +370,8 @@ pub fn validate(message: &CommitMessage, options: &Options) -> Vec<Diagnostic> {
 
     header_diagnostics(message, options, &mut diagnostics);
     breaking_diagnostics(message, &mut diagnostics);
-    footer_diagnostics(message, &mut diagnostics);
-    coauthor_diagnostics(message, &mut diagnostics);
+    footer_diagnostics(&message.footers, &mut diagnostics);
+    coauthor_diagnostics(&message.coauthors, &mut diagnostics);
 
     diagnostics
 }
@@ -355,8 +462,11 @@ fn breaking_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnosti
     }
 }
 
-fn footer_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnostic>) {
-    for (index, footer) in message.footers.iter().enumerate() {
+/// The footer shape rules, shared with the pull request validator: a CPR
+/// footer is the same trailer shape as a commit footer, so the same codes
+/// judge both.
+pub(crate) fn footer_diagnostics(footers: &[Footer], diagnostics: &mut Vec<Diagnostic>) {
+    for (index, footer) in footers.iter().enumerate() {
         let token = footer.token.trim();
 
         if token.is_empty() {
@@ -392,8 +502,8 @@ fn footer_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnostic>
     }
 }
 
-fn coauthor_diagnostics(message: &CommitMessage, diagnostics: &mut Vec<Diagnostic>) {
-    for (index, coauthor) in message.coauthors.iter().enumerate() {
+pub(crate) fn coauthor_diagnostics(coauthors: &[Coauthor], diagnostics: &mut Vec<Diagnostic>) {
+    for (index, coauthor) in coauthors.iter().enumerate() {
         if is_coauthor_shape(&coauthor.value) {
             continue;
         }
@@ -432,7 +542,7 @@ pub(crate) fn diagnostic_for_note(note: &ParseNote) -> Option<Diagnostic> {
     }
 }
 
-fn report(code: Code, location: Location, message: impl Into<String>) -> Diagnostic {
+pub(crate) fn report(code: Code, location: Location, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         severity: code.severity(),
         code,
@@ -441,7 +551,7 @@ fn report(code: Code, location: Location, message: impl Into<String>) -> Diagnos
     }
 }
 
-fn trimmed(value: Option<&str>) -> Option<&str> {
+pub(crate) fn trimmed(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
