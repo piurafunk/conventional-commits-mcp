@@ -2,8 +2,8 @@
 
 The repository ships an Alpine-based Docker Compose stack so you can develop
 CCMCP without a local Rust or Node toolchain. The repository is
-**bind-mounted into every container**; build artifacts live in named volumes,
-never in the working tree.
+**bind-mounted into every container**, so build output lands in the working
+tree's `target/` and `public/build/` rather than a hidden volume.
 
 ## Quick start
 
@@ -15,21 +15,30 @@ That brings up the whole stack:
 
 | Service | Role |
 |---|---|
-| `postgres` | `postgres:18-alpine` — the same image CI uses. The app's default sessions, cache, and queue all run on the database, and `migrate` needs a real server, so the dev stack includes one. Redis is not needed with the default `.env` settings. |
-| `migrate` | One-shot: runs the migrations, then exits. On a fresh checkout it also seeds `.env` from `.env.example` and generates `APP_KEY`. |
-| `app` | Builds, serves, and watches the HTTP server (and the MCP endpoint) on <http://localhost:8000> — it rebuilds and restarts on Rust source changes. |
-| `queue` | Builds, runs, and watches the queue worker (`queue:work`) the same way. |
+| `postgres` | `postgres:18-alpine` — the same image CI uses. The app's default sessions, cache, and queue all run on the database, so the dev stack includes one. Redis is not needed with the default `.env` settings. |
+| `app` | The only service that compiles. It builds the workspace once, then runs **both** the HTTP server (and the MCP endpoint) on <http://localhost:8000> and the queue worker (`queue:work`) from that single build, rebuilding and restarting them together on Rust source changes. On a fresh checkout it also seeds `.env` from `.env.example` and generates `APP_KEY`. |
 | `node` | Installs frontend dependencies and builds the Inertia/Vite assets, keeps rebuilding them while you edit, and reinstalls when `package.json` or `package-lock.json` changes. |
-| `laravel` | The command container: a warm Rust workspace with the `laravel` CLI, idling so you can `docker compose exec` into it. |
+| `laravel` | The command container: the `laravel` CLI over the shared workspace, idling so you can `docker compose exec` into it. It compiles nothing at startup — the CLI builds on demand when you run a command. |
 
-Startup order is handled by health checks and dependencies: `app` and `queue`
-wait for `postgres` to be healthy and for `migrate` to succeed.
+Startup order is handled by health checks: `app` waits for `postgres` to be
+healthy. Migrations are **not** run automatically — see below.
 
 Verify it came up:
 
 ```shell
 curl -sS http://127.0.0.1:8000/api/health   # {"status":"ok",...}
 curl -sS http://127.0.0.1:8000/             # the Inertia welcome page
+```
+
+### Migrations
+
+The stack does not migrate the database for you. On a fresh checkout the app
+boots and serves, but database-backed routes (the welcome page uses sessions)
+and the queue worker return errors until the tables exist. Run the migrations
+once through the command container:
+
+```shell
+docker compose exec laravel laravel migrate
 ```
 
 ## Day-to-day commands
@@ -63,9 +72,10 @@ Nothing needs a manual restart — every watch rebuilds on change:
 
 - **Frontend**: the `node` container watches `resources/` and rebuilds;
   the server picks up the new manifest on the next request.
-- **Backend**: `app` and `queue` run under `cargo-watch`, which rebuilds
-  and restarts them on every Rust source change. The rebuild is
-  incremental because the Cargo caches live in volumes.
+- **Backend**: `app` runs under `cargo-watch`, which rebuilds the workspace
+  once and restarts both the server and the queue worker on every Rust source
+  change. The rebuild is incremental because the Cargo caches live in a volume
+  and `target/` is in the working tree.
 - **Dependency changes**: a change to `package.json` or
   `package-lock.json` triggers `npm ci` in the `node` container, and the
   asset build rebuilds against the fresh dependencies. Force it sooner
@@ -73,34 +83,36 @@ Nothing needs a manual restart — every watch rebuilds on change:
 
 ### How the watchers work
 
-- **Rust (`app`, `queue`)**: the rust image carries `cargo-watch`, and the
-  entrypoint runs the service command under it when `WATCH=true` (set for
-  these two services in `compose.yaml`). On a build failure cargo-watch
-  prints the compiler errors and waits for the next change — no exit, no
-  restart loop. It watches only the Rust build inputs — `src/`, `crates/`,
-  `database/`, the Cargo manifests, `build.rs`, `.cargo/`, and
-  `rust-toolchain.toml` — so frontend, npm-manifest, and docs edits don't
-  restart the server (an allowlist rather than an ignore list, because
-  `.gitignore` rules don't apply to the bind-mounted checkout: its `.git`
-  file points outside the container).
+- **Rust (`app`)**: the rust image carries `cargo-watch`, and the entrypoint
+  runs the server and queue worker under it when `WATCH=true` (set for the
+  `app` service in `compose.yaml`). One build feeds both processes: a source
+  change recompiles once, then cargo-watch restarts the pair. On a build
+  failure it prints the compiler errors and waits for the next change — no
+  exit, no restart loop, and the `&&` between the build and the run means a
+  failed rebuild never relaunches a stale binary. It watches only the Rust
+  build inputs — `src/`, `crates/`, `database/`, the Cargo manifests,
+  `build.rs`, `.cargo/`, and `rust-toolchain.toml` — so frontend,
+  npm-manifest, and docs edits don't restart the server (an allowlist rather
+  than an ignore list, because `.gitignore` rules don't apply to the
+  bind-mounted checkout: its `.git` file points outside the container).
 - **Node (`node`)**: the entrypoint keeps the Vite watch build in the
   foreground and polls `package.json`/`package-lock.json` in the
   background; a manifest change runs `npm ci` and touches the Vite entry
   so the rebuild picks up the new dependencies. A failed install prints
   its errors and retries on the next manifest change.
-- **One-off commands**: `docker compose run` on `app` or `queue` inherits
-  the service's `WATCH=true` and would watch instead of exiting — pass
-  `-e WATCH=false`, or use the `laravel` container, for one-offs.
+- **One-off commands**: `docker compose run` on `app` inherits the service's
+  `WATCH=true` and would watch instead of exiting — pass `-e WATCH=false`, or
+  use the `laravel` container, for one-offs.
 
 ### Failures are deliberate
 
 Nothing restarts into the same broken state: compose is configured with
 `restart: "no"` everywhere. The watchers never exit on failure — a compile
-error in `app`/`queue` or a failed `npm ci` in `node` prints the errors in
+error in `app` or a failed `npm ci` in `node` prints the errors in
 `docker compose logs <service>` and waits for the next change, so fixing
 the code is enough. A watched process that crashes at runtime also stays
-down until the next source change revives it. The one-shot services
-(`migrate`, and any first-start failure) print the errors and exit; fix
+down until the next source change revives it. A first-start failure (a
+broken build before the watcher is up) prints the errors and exits; fix
 them, then `docker compose restart <service>`.
 
 ### Tearing down
@@ -111,27 +123,32 @@ docker compose down -v     # also drop the volumes — the next up recompiles
                            # everything from scratch
 ```
 
+`target/` lives in the working tree, so `docker compose down` leaves your
+build output in place; delete it with `cargo clean` (or `rm -rf target`) when
+you want a from-scratch rebuild without touching the volumes.
+
 ## Volumes and the working tree
 
 | Volume | Mounted at | Holds |
 |---|---|---|
 | `cargo-home` | `/usr/local/cargo` | The crate registry and the shared build cache (`.cargo/config.toml` points Cargo's intermediate directory here), so dependencies compile once for the whole stack. |
-| `cargo-target` | `/app/target` | Workspace build output. |
 | `node-modules` | `/app/node_modules` | Frontend dependencies. |
 | `pgdata` | `/var/lib/postgresql` | The database. |
 
-One Cargo home and one target directory serve every Rust-based service: they
-share the same pinned toolchain and workspace, and Cargo's own lock
-serializes concurrent builds — separate per-service targets would only
-multiply first-run compilation.
+Only one service compiles, so there is no per-service target to share: the
+workspace build output goes to the checkout's own `target/`, which the bind
+mount already makes available on the host. Cargo's dependency cache still
+lives in the `cargo-home` volume so dependencies compile once.
 
-Two working-tree files are created by the containers on first run:
+Working-tree files the containers create on first run:
 
 - `.env` — copied from `.env.example` (atomically) if you don't have one,
   and `APP_KEY` is generated into it once. Compose-set environment variables
-  (`APP_ENV`, `DATABASE_URL`) override `.env` values, so the stack works with
-  your own `.env` too.
+  (`APP_ENV`, `DATABASE_URL`, `SERVER_HOST`) override `.env` values, so the
+  stack works with your own `.env` too.
 - `public/build/` — the built frontend assets.
+- `target/` — the Rust build output (a musl-static `ccmcp` binary from the
+  Alpine containers).
 
 Containers run as root, so those files are root-owned on the host; remove
 them with `sudo`, or from a container, when you need to.
@@ -141,8 +158,8 @@ them with `sudo`, or from a container, when you need to.
 `laravel dev` runs the app's `npm run dev` script — server, queue worker, and
 Vite under `concurrently`/`nodemon` in **one** shell. That requires Node and
 the Rust toolchain side by side, which is exactly what the split-container
-setup avoids, so the compose services replace it one role per container:
-`app` (server), `queue` (worker), and `node` (assets).
+setup avoids. The compose stack covers the same roles across containers:
+`app` (server and queue worker, from one build) and `node` (assets).
 
 ## What the `laravel` CLI needs at runtime
 
