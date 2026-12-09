@@ -2,9 +2,11 @@
 
 Every payload below is a real response from the server, not a hand-written
 illustration. Each example shows the `tools/call` frame a client sends and the
-payload that comes back in `result.content[0].text`, pretty-printed.
+payload that comes back in `result.content[0].text`, pretty-printed. The
+commit-message examples use `format_and_validate`; the pull request examples
+use `format_and_validate_pull_request`.
 
-The tool contract itself — every input field and its meaning — lives in
+The tool contracts themselves — every input field and its meaning — live in
 [`mcp-tool.md`](mcp-tool.md); the diagnostics codes live in
 [`diagnostics.md`](diagnostics.md).
 
@@ -243,6 +245,308 @@ Set `validate_only` to skip formatting; `formatted` comes back `null` while
 }
 ```
 
+## Pull request: structured input
+
+`format_and_validate_pull_request` works the same way. Send the pieces in
+their fields — title fields, a `##`-sectioned description, footers, and
+co-authors — and CCMCP assembles the pull request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "tools/call",
+  "params": {
+    "name": "format_and_validate_pull_request",
+    "arguments": {
+      "type": "feat",
+      "scope": "api",
+      "subject": "drop the legacy route",
+      "description": {
+        "sections": [
+          {
+            "heading": "Summary",
+            "content": "The /v1/widgets route is replaced by /v2/widgets, which pages and filters the same collection. Callers still on /v1 keep working until the next major release."
+          },
+          {
+            "heading": "Testing",
+            "content": "`cargo test` and a live call against the staging endpoint."
+          }
+        ]
+      },
+      "footers": [
+        {
+          "token": "Closes",
+          "value": "#42"
+        }
+      ],
+      "coauthors": [
+        {
+          "value": "Ada Lovelace <ada@example.com>"
+        }
+      ]
+    }
+  }
+}
+```
+
+The response:
+
+```json
+{
+  "formatted": "feat(api): drop the legacy route\n\n## Summary\nThe /v1/widgets route is replaced by /v2/widgets, which pages and filters the same collection. Callers still on /v1 keep working until the next major release.\n\n## Testing\n`cargo test` and a live call against the staging endpoint.\n\nCloses: #42\nCo-authored-by: Ada Lovelace <ada@example.com>",
+  "parsed": {
+    "header": {
+      "type": "feat",
+      "scope": "api",
+      "subject": "drop the legacy route"
+    },
+    "description": {
+      "sections": [
+        {
+          "heading": "Summary",
+          "content": "The /v1/widgets route is replaced by /v2/widgets, which pages and filters the same collection. Callers still on /v1 keep working until the next major release."
+        },
+        {
+          "heading": "Testing",
+          "content": "`cargo test` and a live call against the staging endpoint."
+        }
+      ]
+    },
+    "footers": [
+      {
+        "token": "Closes",
+        "value": "#42"
+      }
+    ],
+    "coauthors": [
+      {
+        "value": "Ada Lovelace <ada@example.com>"
+      }
+    ]
+  }
+}
+```
+
+As with the commit tool, `coauthors[0]` carries only `value`: a structured
+request supplies the trailer as written, and only the parser splits `name`
+and `email` out of it.
+
+## Pull request: raw-text input
+
+Send one blob in `pull_request` — title, description, and footers — and
+CCMCP parses it, then formats and validates the result:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "tools/call",
+  "params": {
+    "name": "format_and_validate_pull_request",
+    "arguments": {
+      "pull_request": "fix(auth): correct the session expiry check\n\n## Summary\nSessions expired a minute early under clock skew, logging callers out mid-request. The comparison now allows a minute of slack.\n\n## Testing\n`cargo test auth` plus a manual login session that survives the skew window.\n\nCloses: #57\nCo-authored-by: Ada Lovelace <ada@example.com>"
+    }
+  }
+}
+```
+
+The response:
+
+```json
+{
+  "formatted": "fix(auth): correct the session expiry check\n\n## Summary\nSessions expired a minute early under clock skew, logging callers out mid-request. The comparison now allows a minute of slack.\n\n## Testing\n`cargo test auth` plus a manual login session that survives the skew window.\n\nCloses: #57\nCo-authored-by: Ada Lovelace <ada@example.com>",
+  "parsed": {
+    "header": {
+      "type": "fix",
+      "scope": "auth",
+      "subject": "correct the session expiry check"
+    },
+    "description": {
+      "sections": [
+        {
+          "heading": "Summary",
+          "content": "Sessions expired a minute early under clock skew, logging callers out mid-request. The comparison now allows a minute of slack."
+        },
+        {
+          "heading": "Testing",
+          "content": "`cargo test auth` plus a manual login session that survives the skew window."
+        }
+      ]
+    },
+    "footers": [
+      {
+        "token": "Closes",
+        "value": "#57"
+      }
+    ],
+    "coauthors": [
+      {
+        "value": "Ada Lovelace <ada@example.com>",
+        "name": "Ada Lovelace",
+        "email": "ada@example.com"
+      }
+    ]
+  }
+}
+```
+
+Here the parser *did* split the co-author, so `name` and `email` are present.
+A raw pull request and discrete fields can be combined: each supplied field
+replaces its counterpart in the parsed pull request.
+
+## Pull request: a breaking change
+
+A breaking title (`!`) is expected to carry a `## Breaking Changes` section.
+This request also shows the description's `preamble` — prose before the first
+section heading — coming back verbatim in the formatted output:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "tools/call",
+  "params": {
+    "name": "format_and_validate_pull_request",
+    "arguments": {
+      "type": "feat",
+      "scope": "mcp",
+      "breaking": true,
+      "subject": "drop the legacy HTTP transport",
+      "description": {
+        "preamble": "This removes the last caller of the deprecated transport adapter.",
+        "sections": [
+          {
+            "heading": "Summary",
+            "content": "The legacy adapter is replaced by the Streamable HTTP endpoint shipped in 0.4."
+          },
+          {
+            "heading": "Breaking Changes",
+            "content": "Clients configured with the legacy adapter must move to `POST /api/mcp`."
+          },
+          {
+            "heading": "Testing",
+            "content": "`cargo test -p ccmcp --lib` and a replay of the old adapter tests over the new endpoint."
+          }
+        ]
+      },
+      "footers": [
+        {
+          "token": "BREAKING CHANGE",
+          "value": "The legacy transport adapter is gone; configure `POST /api/mcp` instead."
+        }
+      ]
+    }
+  }
+}
+```
+
+The response:
+
+```json
+{
+  "formatted": "feat(mcp)!: drop the legacy HTTP transport\n\nThis removes the last caller of the deprecated transport adapter.\n\n## Summary\nThe legacy adapter is replaced by the Streamable HTTP endpoint shipped in 0.4.\n\n## Breaking Changes\nClients configured with the legacy adapter must move to `POST /api/mcp`.\n\n## Testing\n`cargo test -p ccmcp --lib` and a replay of the old adapter tests over the new endpoint.\n\nBREAKING CHANGE: The legacy transport adapter is gone; configure `POST /api/mcp` instead.",
+  "parsed": {
+    "header": {
+      "type": "feat",
+      "scope": "mcp",
+      "breaking": true,
+      "subject": "drop the legacy HTTP transport"
+    },
+    "description": {
+      "preamble": "This removes the last caller of the deprecated transport adapter.",
+      "sections": [
+        {
+          "heading": "Summary",
+          "content": "The legacy adapter is replaced by the Streamable HTTP endpoint shipped in 0.4."
+        },
+        {
+          "heading": "Breaking Changes",
+          "content": "Clients configured with the legacy adapter must move to `POST /api/mcp`."
+        },
+        {
+          "heading": "Testing",
+          "content": "`cargo test -p ccmcp --lib` and a replay of the old adapter tests over the new endpoint."
+        }
+      ]
+    },
+    "footers": [
+      {
+        "token": "BREAKING CHANGE",
+        "value": "The legacy transport adapter is gone; configure `POST /api/mcp` instead."
+      }
+    ]
+  }
+}
+```
+
+The `!` marker, the `Breaking Changes` section, and the `BREAKING CHANGE`
+footer all agree, so nothing is reported — a diagnostic like `PR203` would
+appear only if one of them were missing.
+
+## Pull request: a response with diagnostics
+
+A description with no `Testing` section comes back with a `PR202` warning;
+`formatted` is still produced:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "tools/call",
+  "params": {
+    "name": "format_and_validate_pull_request",
+    "arguments": {
+      "type": "fix",
+      "scope": "parser",
+      "subject": "tolerate a trailing comma in footers",
+      "description": {
+        "sections": [
+          {
+            "heading": "Summary",
+            "content": "A trailing comma after the last footer previously aborted the parse. It is now ignored."
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+The response:
+
+```json
+{
+  "formatted": "fix(parser): tolerate a trailing comma in footers\n\n## Summary\nA trailing comma after the last footer previously aborted the parse. It is now ignored.",
+  "parsed": {
+    "header": {
+      "type": "fix",
+      "scope": "parser",
+      "subject": "tolerate a trailing comma in footers"
+    },
+    "description": {
+      "sections": [
+        {
+          "heading": "Summary",
+          "content": "A trailing comma after the last footer previously aborted the parse. It is now ignored."
+        }
+      ]
+    }
+  },
+  "diagnostics": [
+    {
+      "code": "PR202",
+      "severity": "warning",
+      "location": "Message",
+      "message": "The description has no `Testing` section; it should explain how the change was verified, and may be omitted only when no verification applies."
+    }
+  ]
+}
+```
+
+As with the commit tool, a diagnostic is data: the call succeeded and the
+caller decides whether the warning blocks anything.
+
 ## When the call itself fails
 
 A diagnostic is a payload, never an error. A call fails only when the request
@@ -255,7 +559,7 @@ the tool ran and is reporting bad input back to the model:
 ```json
 {
   "jsonrpc": "2.0",
-  "id": 5,
+  "id": 9,
   "method": "tools/call",
   "params": {
     "name": "format_and_validate",
