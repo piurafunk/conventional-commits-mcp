@@ -4,7 +4,7 @@ name: Release
 # Tags outside the default branch are detected and skipped without failing.
 on:
     push:
-        tags: ["v*"]
+        tags: ['v*']
 
 permissions:
     contents: read
@@ -18,7 +18,7 @@ env:
     CARGO_INCREMENTAL: 0
     # Override .cargo/config.toml's shared local build-dir so each runner
     # keeps its own target directory.
-    CARGO_BUILD_BUILD_DIR: "{workspace-root}/target"
+    CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
 
 jobs:
     prepare:
