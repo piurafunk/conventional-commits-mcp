@@ -1,14 +1,53 @@
-//! The Conventional Pull Request corpus run end to end: parse, format, parse.
+//! The Conventional Pull Request corpus run end to end: parse, format,
+//! validate, parse.
 //!
 //! The per-module test files each check one rule in isolation. This file
 //! checks the properties that only hold *across* the modules — that the
 //! formatter and the parser agree about a request, that formatting settles
-//! instead of drifting, and that Markdown content comes back byte for byte.
+//! instead of drifting, that Markdown content comes back byte for byte, and
+//! that the diagnostics a fixture promises are exactly the diagnostics it
+//! gets.
 
 mod pull_request_fixtures;
 
-use ccmcp_core::{Section, format_pull_request, parse_pull_request};
+use ccmcp_core::{Code, Options, Section, format_pull_request, parse_pull_request, validate_pull_request_text};
 use pull_request_fixtures::CASES;
+
+fn codes(input: &str) -> Vec<Code> {
+    validate_pull_request_text(input, &Options::default())
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
+#[test]
+fn reports_the_diagnostics_each_fixture_promises() {
+    for fixture in CASES {
+        assert_eq!(codes(fixture.input), fixture.codes, "diagnostics for {}", fixture.name);
+    }
+}
+
+#[test]
+fn the_corpus_covers_every_pr_code() {
+    // A code with no fixture is a rule nobody checks end to end.
+    let covered: Vec<Code> = CASES.iter().flat_map(|fixture| fixture.codes.iter().copied()).collect();
+
+    for code in [
+        Code::PrMissingBlankLineAfterTitle,
+        Code::PrMissingBlankLineBeforeFooters,
+        Code::PrDescriptionWithoutSections,
+        Code::PrTitleOverSoftLimit,
+        Code::PrTitleOverHardLimit,
+        Code::PrTitleContainsMarkers,
+        Code::PrTitleEndsWithPeriod,
+        Code::PrMissingDescription,
+        Code::PrMissingSummarySection,
+        Code::PrMissingTestingSection,
+        Code::PrMarkerWithoutBreakingSection,
+    ] {
+        assert!(covered.contains(&code), "no fixture exercises {code}");
+    }
+}
 
 #[test]
 fn formats_every_fixture_to_its_recorded_text() {
