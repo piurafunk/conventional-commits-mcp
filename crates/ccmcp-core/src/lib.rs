@@ -20,6 +20,7 @@ pub use message::{Coauthor, CommitMessage, Footer, Header};
 pub use parse::{ParseNote, ParsedMessage, parse};
 pub use pull_request::{
     Description, ParsedPullRequest, PullRequest, PullRequestNote, Section, format_pull_request, parse_pull_request,
+    validate_pull_request, validate_pull_request_text,
 };
 pub use service::{ServiceRequest, ServiceResponse, format_and_validate};
 pub use validate::{Code, Diagnostic, Location, Options, Severity, validate, validate_text};

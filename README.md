@@ -69,7 +69,7 @@ listed in the [diagnostics reference](docs/diagnostics.md).
 
 | Document | What it covers |
 |---|---|
-| [Diagnostics reference](docs/diagnostics.md) | Every `CCnnn` code, its severity, and its meaning — the table consumers match on |
+| [Diagnostics reference](docs/diagnostics.md) | Every `CCnnn` and `PRnnn` code, its severity, and its meaning — the table consumers match on |
 | [Tool contract](docs/mcp-tool.md) | The `format_and_validate` input schema and output shape |
 | [Examples](docs/examples.md) | Structured input, raw-message input, and real responses with diagnostics |
 | [HTTP design](docs/mcp-http.md) | The endpoint's design decisions and their rationale |

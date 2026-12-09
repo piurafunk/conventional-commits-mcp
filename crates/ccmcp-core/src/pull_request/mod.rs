@@ -5,15 +5,17 @@
 //! Markdown organized into `##`-headed sections, and the trailing footers
 //! use the same trailer shapes as commit messages. These types are pure
 //! data — [`parse`] produces them, [`format_pull_request`] arranges them,
-//! and a future validator reports on them.
+//! and [`validate_pull_request`] reports on them.
 
 pub mod format;
 pub mod parse;
+pub mod validate;
 
 use crate::message::{Coauthor, Footer, Header};
 
 pub use format::format_pull_request;
 pub use parse::{ParsedPullRequest, PullRequestNote, parse_pull_request};
+pub use validate::{validate_pull_request, validate_pull_request_text};
 
 /// A whole pull request, split into its Conventional Pull Request pieces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -17,7 +17,7 @@ ignoring the lot is the caller's call.
 
 | Field | Meaning |
 |---|---|
-| `code` | A stable `CCnnn` identifier. Consumers match on these. |
+| `code` | A stable `CCnnn` or `PRnnn` identifier. Consumers match on these. |
 | `severity` | `error`, `warning`, or `info` — always the code's own severity. |
 | `location` | The part of the message to look at (see [Locations](#locations)). |
 | `message` | An explanation, specific enough to act on. |
@@ -64,6 +64,35 @@ one.
 | `CC302` | warning | Footer has an empty value. |
 | `CC400` | warning | Co-author is neither `Name <email>` nor a bare email. |
 
+Conventional Pull Request findings carry the `PRnnn` series, grouped the
+same way. A CPR rule that is literally a CC rule reuses its `CCnnn` code: a
+CPR title is a valid CC 1.0.0 header, and CPR footers are commit trailer
+shapes.
+
+| Range | Part of the pull request |
+|---|---|
+| `PR0xx` | Structure: blank lines and `##` section headings |
+| `PR1xx` | Title: whole-title length, tracker keys, markers, and tags |
+| `PR2xx` | Description: the `Summary`, `Testing`, and `Breaking Changes` sections |
+| `PR3xx` | Footers (reserved: CPR footer shape rules reuse `CC3xx` and `CC4xx`) |
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `PR001` | error | Description follows the title without a blank line. |
+| `PR002` | warning | Footer block is not separated from the description by a blank line. |
+| `PR003` | error | Description carries prose but no `##` section headings. |
+| `PR101` | warning | Whole title is over `options.subject_soft_limit` (50 by default). |
+| `PR102` | error | Whole title is over `options.subject_hard_limit` (72 by default). |
+| `PR110` | error | Title contains an issue tracker key, status marker, or tag. |
+| `PR111` | error | The title's description ends with a period. |
+| `PR200` | error | Pull request has no description. |
+| `PR201` | error | Description has no `Summary` section. |
+| `PR202` | warning | Description has no `Testing` section. |
+| `PR203` | error | Title is marked breaking but there is no `Breaking Changes` section. |
+
+The `Draft:` title prefix is never reported: the specification says tooling
+must ignore it, and the parser sets it aside before the title is judged.
+
 ## Locations
 
 `location` names a field of the message rather than a span of text. The parser
@@ -82,6 +111,10 @@ The index is an index into the `footers` or `coauthors` array of the `parsed`
 model in the same response, so a consumer can always resolve a diagnostic back
 to the piece of the message it describes.
 
+Pull request diagnostics reuse these locations: `Message` points at the whole
+request — including its description — and `Header` and `Subject` point at the
+title.
+
 ## Ordering
 
 Diagnostics arrive in a stable order, and a consumer may rely on it:
@@ -93,12 +126,38 @@ Diagnostics arrive in a stable order, and a consumer may rely on it:
 4. Footer findings, in the order the footers are listed.
 5. Trailer findings, in the order the trailers are listed.
 
+For pull requests the same holds: structural notes (`PR001`, `PR002`,
+`PR003`) come first, then title findings — `CC100`, `CC101`, then `PR101` or
+`PR102`, then `PR110`, then `PR111` — then description findings (`PR200` on
+its own, or `PR201`, `PR202`, `PR203`), then footer findings and trailer
+findings in the order the request lists them.
+
+## What is not checked
+
+Some Conventional Pull Request rules are not decidable from the request text,
+and CCMCP does not pretend otherwise:
+
+| Rule | Why it is not checked |
+|---|---|
+| Imperative mood of the title description (SHOULD) | Mood needs a lexicon, not a shape check. |
+| `Screenshots` section for UI changes (SHOULD) | Whether a change touches a user interface is not knowable from text. |
+| Closing keywords name the resolved issue (MUST) | Which issue a pull request resolves is platform behavior, not text shape, so no `Closes`/`Fixes`/`Resolves` check is invented. |
+| One logical change, reviewable size | Those rules judge the diff, not the request. |
+
+The `PR110` detection is likewise shape-based: it catches bracketed tags
+(`[WIP]`, in any case) and uppercase project-key tokens (`JIRA-123`), but it
+cannot know every project's tracker format. Bracketed text whose `]` is
+immediately followed by `(` is a Markdown link or image, not a tag, and a
+bare issue number (`#123`) is none of the three the rule forbids; both stay
+quiet.
+
 ## Tuned codes
 
-`CC102` and `CC103` are the only codes whose threshold moves. Both measure the
-trimmed subject in characters, and they are independent: a subject over the
-hard limit reports only `CC103`, so raising the soft limit above the hard one
-changes nothing.
+`CC102`, `CC103`, `PR101`, and `PR102` are the codes whose threshold moves.
+All measure in characters, and each pair is independent: over the hard limit
+reports only `CC103` or `PR102`, so raising the soft limit above the hard one
+changes nothing. `CC102` and `CC103` measure the trimmed subject of a commit
+message; `PR101` and `PR102` measure the whole title of a pull request.
 
 | Source | How |
 |---|---|
