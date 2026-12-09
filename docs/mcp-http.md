@@ -100,9 +100,9 @@ anything on this path.
 validation middleware, no `DELETE` termination route.
 
 The Streamable HTTP transport makes sessions optional, and CCMCP has
-nothing for a session to hold: one tool, pure and stateless, funneling
-into `service::format_and_validate`. `initialize` can answer with the
-same static capability document on every call.
+nothing for a session to hold: every tool is pure and stateless,
+funneling into its service entry point in `ccmcp-core`. `initialize` can
+answer with the same static capability document on every call.
 
 Sessions were considered and rejected rather than deferred. They existed
 in the spec to support streaming and resume, and CCMCP offers neither:

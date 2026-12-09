@@ -1,8 +1,9 @@
 # Conventional Commits MCP (CCMCP)
 
-An MCP server that receives commit message data, formats it to the
-[Conventional Commits](https://www.conventionalcommits.org/) specification
-(v1.0.0), and validates it — **without ever changing the meaning of the
+An MCP server that receives commit and pull request data, formats it to the
+[Conventional Commits](https://www.conventionalcommits.org/) (v1.0.0) and
+[Conventional Pull Request](https://conventionalpullrequest.org/en/v1.0.0-beta.1/)
+specifications, and validates it — **without ever changing the meaning of the
 message**. CCMCP is a formatter and validator, not an editor: it emits the
 formatted message plus warnings, errors, and explanations, and leaves the
 reaction (failing a pipeline, notifying a developer, blocking a merge) to the
@@ -12,10 +13,10 @@ Built with [Laravel Rust](https://laravel.com/rust).
 
 ## Problem
 
-AI tools generate millions of commit messages, most of which *almost* follow
-the Conventional Commits spec — but nothing checks that they actually do.
-CCMCP closes that gap: give it the pieces of a commit message, get back a
-spec-formatted message and an honest report of what's wrong with it.
+AI tools generate millions of commit messages and pull requests, most of which
+*almost* follow the spec — but nothing checks that they actually do.
+CCMCP closes that gap: give it the pieces of a commit or a pull request, get
+back a spec-formatted message and an honest report of what's wrong with it.
 
 ## Design principles
 
@@ -24,14 +25,20 @@ spec-formatted message and an honest report of what's wrong with it.
 - **One core, many transports.** All spec logic lives in a single
   transport-agnostic core. The HTTP MCP endpoint and the STDIO MCP command are
   thin adapters over the same code.
-- **Spec-faithful.** Diagnostics and formatting follow Conventional Commits
-  v1.0.0.
+- **Spec-faithful.** Diagnostics and formatting follow the Conventional
+  Commits and Conventional Pull Request specifications.
 - **Consumers decide.** CCMCP emits structured results; what to do about them
   is the caller's business.
 
 ## What it does
 
-One tool, `format_and_validate`, accepts a payload with any or all of:
+Two tools, one per unit of work: `format_and_validate` for commit messages
+and `format_and_validate_pull_request` for pull requests. Both accept a
+payload with any or all of the fields below, and both work the same way —
+supplied fields replace their counterpart in the parsed message, so a caller
+can paste a whole message and correct one field of it.
+
+### `format_and_validate` — commit messages
 
 | Field | Notes |
 |---|---|
@@ -46,21 +53,41 @@ One tool, `format_and_validate`, accepts a payload with any or all of:
 | `validate_only` | Skip formatting; just report diagnostics |
 | `options` | Per-call subject length limits |
 
-Supplied fields replace their counterpart in the parsed message, so a caller
-can paste a whole message and correct one field of it.
+### `format_and_validate_pull_request` — pull requests
 
-Two modes of input:
+The pull request payload mirrors the commit one where the fields mean the
+same thing, and adds the description model:
+
+| Field | Notes |
+|---|---|
+| `pull_request` | A full, raw pull request — title, description, footers; parsed as the base of the model |
+| `type` | e.g. `feat`, `fix`, `test` (required for a valid CPR title) |
+| `scope` | Optional `(scope)`, without the parentheses |
+| `breaking` | Sets the `!` marker on the title independently of the parsed pull request |
+| `subject` | Title description, in the imperative and without a trailing period |
+| `draft` | Sets or clears the `Draft:` title prefix |
+| `description` | The Markdown description as `##` sections — a `preamble` plus `heading`/`content` sections |
+| `footers` | Token + value pairs, e.g. `Closes` |
+| `coauthors` | `Co-authored-by:` trailer entries |
+| `validate_only` | Skip formatting; just report diagnostics |
+| `options` | Per-call whole-title length limits |
+
+Both tools take either mode of input:
 
 1. **Structured** — callers (typically AI agents) send the pieces in their
    fields; CCMCP assembles them into a correctly formatted message.
-2. **Full message** — callers send one blob; CCMCP parses it into the
-   separate pieces as best it can and validates the result.
+2. **Full message** — callers send one blob (`message` or `pull_request`);
+   CCMCP parses it into the separate pieces as best it can and validates the
+   result.
 
 Formatting details include wrapping the body to the 72-character convention,
-ordering headers/body/footers correctly, and emitting trailers per spec.
+ordering headers/body/footers correctly, emitting trailers per spec, and —
+for pull requests — assembling the title, `##` description sections, and
+footer block in specification order without reflowing any section content.
 
 Diagnostics use three severities — **error**, **warning**, **info** — each
-carrying a machine-readable code and a human-readable explanation. Subject
+carrying a machine-readable code and a human-readable explanation. Commit
+findings carry `CCnnn` codes and pull request findings `PRnnn` codes. Subject
 length, for example, warns above 50 characters and errors above 72; limits
 are configurable. Every published code, its severity, and what triggers it are
 listed in the [diagnostics reference](docs/diagnostics.md).
@@ -71,7 +98,7 @@ listed in the [diagnostics reference](docs/diagnostics.md).
 |---|---|
 | [Diagnostics reference](docs/diagnostics.md) | Every `CCnnn` and `PRnnn` code, its severity, and its meaning — the table consumers match on |
 | [Tool contract](docs/mcp-tool.md) | The `format_and_validate` and `format_and_validate_pull_request` input schemas and output shapes |
-| [Examples](docs/examples.md) | Structured input, raw-message input, and real responses with diagnostics |
+| [Examples](docs/examples.md) | Structured and raw input for both tools, with real responses and diagnostics |
 | [HTTP design](docs/mcp-http.md) | The endpoint's design decisions and their rationale |
 | [Dev container stack](docs/dev-container.md) | The Alpine Docker Compose stack for development — no local Rust or Node toolchain required |
 
@@ -83,16 +110,21 @@ listed in the [diagnostics reference](docs/diagnostics.md).
                      \                      /
                   transport adapters (thin)
                             |
-                    CCMCP core service
+             ┌──────────────┴──────────────┐
+    format_and_validate   format_and_validate_pull_request
+             └──────────────┬──────────────┘
+                     CCMCP core service
                             |
               ┌─────────────┼─────────────┐
            parser        formatter     validator
-              └───── spec (CC v1.0.0) ────┘
+        └──── CC v1.0.0 · CPR v1.0.0-beta.1 ────┘
 ```
 
-- The **core service API** (`format_and_validate` in `ccmcp-core`) is the
-  single entry point both transports call; the MCP tool contract it exposes
-  is documented in [`docs/mcp-tool.md`](docs/mcp-tool.md).
+- The **core service API** (`format_and_validate` and
+  `format_and_validate_pull_request` in `ccmcp-core`) is the entry point both
+  transports call — one service per spec surface, the same parser, formatter,
+  and validator shape; the MCP tool contract they expose is documented in
+  [`docs/mcp-tool.md`](docs/mcp-tool.md).
 - **Laravel Rust** provides the HTTP server. `laravel/boost` has no Rust
   port, so MCP-over-HTTP is implemented directly.
 - An **Artisan-style CLI command** (`mcp:stdio`) serves MCP over STDIO for
@@ -111,7 +143,7 @@ on a transport:
 | Path | Crate | Purpose |
 |---|---|---|
 | `/` | `ccmcp` | HTTP server, routes, console (Artisan-style) commands. Depends on `ccmcp-core`. |
-| `crates/ccmcp-core` | `ccmcp-core` | CC spec logic: parser, formatter, validator. No transport dependencies. |
+| `crates/ccmcp-core` | `ccmcp-core` | CC and CPR spec logic: models, parsers, formatters, validators, and the service entry points. No transport dependencies. |
 
 Keeping the app at the repository root preserves the Laravel Rust
 conventions (`build.rs`, `resources/`, `package.json`, `.env`), and the app is
