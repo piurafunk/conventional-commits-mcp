@@ -239,6 +239,15 @@ cargo test --workspace
 npm run check
 ```
 
+## Releases
+
+Tagging a commit on the default branch with `v*` (e.g. `v0.1.0`) publishes a
+GitHub release with prebuilt binaries for linux (x64, x86, arm64, armv7),
+windows (x64, x86, arm64), and macos (x64, arm64). Each binary is named
+`ccmcp-<version>-<os>-<arch>` with a `.sha256` checksum, and the release notes
+list the pull requests merged since the previous tag. The CI test suite runs
+on every push and pull request across linux x64/arm, windows, and macos.
+
 ## Non-goals
 
 - Rewriting, rewording, or "improving" commit messages.
