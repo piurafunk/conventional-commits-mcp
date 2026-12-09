@@ -195,7 +195,7 @@ fn description_diagnostics(pull_request: &PullRequest, diagnostics: &mut Vec<Dia
 /// A title with no `type: subject` structure parses to a header with no
 /// type, so [`Code::MissingType`] covers it and a note-driven duplicate
 /// would only report one defect twice.
-fn diagnostic_for_pr_note(note: &PullRequestNote) -> Option<Diagnostic> {
+pub(crate) fn diagnostic_for_pr_note(note: &PullRequestNote) -> Option<Diagnostic> {
     match note {
         PullRequestNote::MissingType => None,
         PullRequestNote::MissingBlankLineAfterTitle => Some(report(

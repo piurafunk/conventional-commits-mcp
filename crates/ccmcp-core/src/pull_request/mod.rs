@@ -9,12 +9,14 @@
 
 pub mod format;
 pub mod parse;
+pub mod service;
 pub mod validate;
 
 use crate::message::{Coauthor, Footer, Header};
 
 pub use format::format_pull_request;
 pub use parse::{ParsedPullRequest, PullRequestNote, parse_pull_request};
+pub use service::{PullRequestServiceRequest, PullRequestServiceResponse, format_and_validate_pull_request};
 pub use validate::{validate_pull_request, validate_pull_request_text};
 
 /// A whole pull request, split into its Conventional Pull Request pieces.
