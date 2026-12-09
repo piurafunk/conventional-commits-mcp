@@ -23,7 +23,6 @@ jobs:
                     - ubuntu-latest
                     - ubuntu-24.04-arm
                     - windows-latest
-                    - macos-latest
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
@@ -50,9 +49,10 @@ jobs:
               if: matrix.os == 'ubuntu-latest'
               run: cargo clippy --workspace --all-targets -- -D warnings
 
-            # Docker is only reliable on the Linux runners: Windows images no
-            # longer ship Docker Desktop, and macOS images ship no Docker at
-            # all. Windows and macOS use their native PostgreSQL instead.
+            # Docker is only used on the Linux runners: Windows images no
+            # longer ship Docker Desktop, so Windows uses its native
+            # PostgreSQL service instead. (macOS is shelved for now: its
+            # runners are not provisioned for this repo yet.)
             - name: Start PostgreSQL (Linux)
               if: runner.os == 'Linux'
               shell: bash
@@ -71,24 +71,6 @@ jobs:
                   echo "::error::PostgreSQL did not become ready"
                   docker logs postgres
                   exit 1
-
-            - name: Start PostgreSQL (macOS)
-              if: runner.os == 'macOS'
-              shell: bash
-              run: |
-                  brew install postgresql@18
-                  brew services start postgresql@18
-                  bindir="$(brew --prefix)/opt/postgresql@18/bin"
-                  for _ in $(seq 1 30); do
-                      if "$bindir/pg_isready" -h 127.0.0.1 > /dev/null 2>&1; then
-                          break
-                      fi
-                      sleep 2
-                  done
-                  "$bindir/pg_isready" -h 127.0.0.1 || { echo "::error::PostgreSQL did not become ready"; exit 1; }
-                  "$bindir/createdb" -h 127.0.0.1 laravel
-                  # Homebrew's cluster trusts local connections as the runner user.
-                  echo "DATABASE_URL=postgres://runner@127.0.0.1:5432/laravel" >> "$GITHUB_ENV"
 
             - name: Start PostgreSQL (Windows)
               if: runner.os == 'Windows'
