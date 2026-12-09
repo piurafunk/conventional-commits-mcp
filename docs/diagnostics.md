@@ -175,3 +175,7 @@ documentation in
 [the validator's source](../crates/ccmcp-core/src/validate.rs),
 not written independently. That comment is the contract: if this page and the
 comment ever disagree, the comment is right and this page is wrong.
+
+The tools that report these diagnostics are contracted in
+[`mcp-tool.md`](mcp-tool.md); worked requests and the real responses that
+carry these diagnostics are in [`examples.md`](examples.md).
