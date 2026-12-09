@@ -68,7 +68,7 @@ jobs:
                       package: tar
                     - name: linux-arm64
                       target: aarch64-unknown-linux-gnu
-                      runs_on: ubuntu-24.04-arm
+                      runs_on: ubuntu-latest
                       package: tar
                     - name: linux-armv7
                       target: armv7-unknown-linux-gnueabihf
@@ -101,6 +101,12 @@ jobs:
               with:
                   targets: ${{ matrix.target }}
 
+            - name: Install aarch64 Linux cross-toolchain
+              if: matrix.target == 'aarch64-unknown-linux-gnu'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y gcc-aarch64-linux-gnu
+
             - name: Install i686 Linux cross-linker
               if: matrix.target == 'i686-unknown-linux-gnu'
               run: |
@@ -121,8 +127,12 @@ jobs:
             - name: Build
               shell: bash
               env:
-                  # Point the C toolchain at the armv7 cross-compiler so
-                  # build scripts and C dependencies compile for the target.
+                  # Point the C toolchain at the cross-compilers so build
+                  # scripts and C dependencies compile for the target. Cargo
+                  # ignores the variables of targets it is not building.
+                  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+                  CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+                  AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc-ar
                   CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
                   CC_armv7_unknown_linux_gnueabihf: arm-linux-gnueabihf-gcc
                   AR_armv7_unknown_linux_gnueabihf: arm-linux-gnueabihf-gcc-ar
