@@ -14,21 +14,16 @@ concurrency:
 
 jobs:
     rust:
-        name: Rust
-        runs-on: ubuntu-latest
-        services:
-            postgres:
-                image: postgres:18-alpine
-                env:
-                    POSTGRES_PASSWORD: password
-                    POSTGRES_DB: laravel
-                ports:
-                    - 5432:5432
-                options: >-
-                    --health-cmd "pg_isready -U postgres"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 10
+        name: Rust (${{ matrix.os }})
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                os:
+                    - ubuntu-latest
+                    - ubuntu-24.04-arm
+                    - windows-latest
+                    - macos-latest
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
@@ -43,14 +38,35 @@ jobs:
                   components: rustfmt, clippy
 
             - name: Check formatting
+              if: matrix.os == 'ubuntu-latest'
               run: cargo fmt --all --check
 
             - uses: Swatinem/rust-cache@v2
               with:
+                  key: ${{ matrix.os }}
                   cache-on-failure: true
 
             - name: Lint
+              if: matrix.os == 'ubuntu-latest'
               run: cargo clippy --workspace --all-targets -- -D warnings
+
+            - name: Start PostgreSQL
+              shell: bash
+              run: |
+                  docker run -d --name postgres \
+                      -e POSTGRES_PASSWORD=password \
+                      -e POSTGRES_DB=laravel \
+                      -p 5432:5432 \
+                      postgres:18-alpine
+                  for _ in $(seq 1 60); do
+                      if docker exec postgres pg_isready -U postgres > /dev/null 2>&1; then
+                          exit 0
+                      fi
+                      sleep 2
+                  done
+                  echo "::error::PostgreSQL did not become ready"
+                  docker logs postgres
+                  exit 1
 
             - name: Test
               run: cargo test --workspace
