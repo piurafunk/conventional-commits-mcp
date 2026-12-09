@@ -1,9 +1,9 @@
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-/// The JSON block in `docs/mcp-tool.md` that documents the tool: the
-/// first fenced `json` block carrying both `name` and `inputSchema`.
-fn documented_tool_schema() -> Value {
+/// The JSON block in `docs/mcp-tool.md` that documents the named tool: the
+/// first fenced `json` block whose `name` matches.
+fn documented_tool_schema(name: &str) -> Value {
     let doc = include_str!("../docs/mcp-tool.md");
 
     let mut rest = doc;
@@ -17,8 +17,7 @@ fn documented_tool_schema() -> Value {
         };
 
         if let Ok(candidate) = serde_json::from_str::<Value>(&after[..end])
-            && candidate.get("name").is_some()
-            && candidate.get("inputSchema").is_some()
+            && candidate["name"] == name
         {
             return candidate;
         }
@@ -63,7 +62,7 @@ async fn initialize_negotiates_the_protocol_version(app: Application) {
 }
 
 #[laravel::test]
-async fn tools_list_advertises_the_tool(app: Application) {
+async fn tools_list_advertises_the_tools(app: Application) {
     app.post("/api/mcp")
         .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
         .await
@@ -71,7 +70,12 @@ async fn tools_list_advertises_the_tool(app: Application) {
         .assert_json(json!({
             "jsonrpc": "2.0",
             "id": 2,
-            "result": { "tools": [{ "name": "format_and_validate" }] },
+            "result": {
+                "tools": [
+                    { "name": "format_and_validate" },
+                    { "name": "format_and_validate_pull_request" },
+                ]
+            },
         }));
 }
 
@@ -123,6 +127,39 @@ async fn schema_bad_arguments_come_back_as_an_is_error_result(app: Application) 
 }
 
 #[laravel::test]
+async fn tools_call_formats_and_validates_a_pull_request(app: Application) {
+    let response = app
+        .post("/api/mcp")
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "format_and_validate_pull_request",
+                "arguments": {
+                    "pull_request": "feat(api): drop the legacy route\n\n## Summary\nThe route is gone.\n\n## Testing\n`cargo test`\n\nCloses: #123",
+                },
+            },
+        }))
+        .await;
+    response.assert_ok();
+
+    let text = response.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let payload: serde_json::Value = serde_json::from_str(&text).unwrap();
+
+    assert_eq!(payload["parsed"]["header"]["type"], json!("feat"));
+    assert_eq!(
+        payload["formatted"],
+        json!(
+            "feat(api): drop the legacy route\n\n## Summary\nThe route is gone.\n\n## Testing\n`cargo test`\n\nCloses: #123"
+        )
+    );
+}
+
+#[laravel::test]
 async fn a_json_that_is_not_a_request_object_is_an_invalid_request(app: Application) {
     app.post("/api/mcp")
         .json(json!([{ "jsonrpc": "2.0", "id": 5, "method": "ping" }]))
@@ -171,10 +208,22 @@ async fn the_http_tools_list_matches_the_documented_contract(app: Application) {
     let body = response.json();
     let tools = body["result"]["tools"].as_array().unwrap();
 
-    assert_eq!(tools.len(), 1, "the endpoint advertises exactly one tool");
+    let advertised: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
     assert_eq!(
-        tools[0],
-        documented_tool_schema(),
-        "the advertised tool drifted from docs/mcp-tool.md"
+        advertised,
+        ["format_and_validate", "format_and_validate_pull_request"],
+        "the endpoint advertises both tools, in order"
     );
+
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(
+            *tool,
+            documented_tool_schema(name),
+            "the advertised tool `{name}` drifted from docs/mcp-tool.md"
+        );
+    }
 }

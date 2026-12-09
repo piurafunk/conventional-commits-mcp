@@ -373,6 +373,21 @@ mod tests {
         .unwrap()
     }
 
+    /// The service response a successful `tools/call` carried.
+    fn tool_payload(response: &Value) -> Value {
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn diagnostic_codes(payload: &Value) -> Vec<String> {
+        payload["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["code"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[test]
     fn initialize_echoes_a_supported_protocol_version() {
         let frame = request(json!(1), "initialize", json!({ "protocolVersion": "2025-03-26" }));
@@ -513,6 +528,175 @@ mod tests {
             json!(6),
             "tools/call",
             json!({ "name": "format_and_validate", "arguments": { "nonsense": true } }),
+        );
+
+        let response = handle_frame(&frame, &config()).unwrap();
+
+        assert_eq!(response["result"]["isError"], json!(true));
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("nonsense"), "unexpected message: {text}");
+    }
+
+    #[test]
+    fn tools_call_formats_and_validates_a_structured_pull_request() {
+        let frame = request(
+            json!(10),
+            "tools/call",
+            json!({
+                "name": "format_and_validate_pull_request",
+                "arguments": {
+                    "type": "feat",
+                    "scope": "api",
+                    "subject": "drop the legacy route",
+                    "description": {
+                        "sections": [
+                            { "heading": "Summary", "content": "The route is gone." },
+                            { "heading": "Testing", "content": "`cargo test`" },
+                        ]
+                    },
+                    "footers": [{ "token": "Closes", "value": "#123" }],
+                },
+            }),
+        );
+
+        let response = handle_frame(&frame, &config()).unwrap();
+        let payload = tool_payload(&response);
+
+        assert_eq!(
+            payload["formatted"],
+            json!(
+                "feat(api): drop the legacy route\n\n\
+                 ## Summary\nThe route is gone.\n\n\
+                 ## Testing\n`cargo test`\n\n\
+                 Closes: #123"
+            )
+        );
+        assert!(response["result"].get("isError").is_none());
+    }
+
+    #[test]
+    fn tools_call_formats_and_validates_raw_pull_request_text() {
+        let raw = "feat(api): drop the legacy route\n\n\
+                   ## Summary\nThe route is gone.\n\n\
+                   ## Testing\n`cargo test`\n\n\
+                   Closes: #123";
+        let frame = request(
+            json!(11),
+            "tools/call",
+            json!({
+                "name": "format_and_validate_pull_request",
+                "arguments": { "pull_request": raw },
+            }),
+        );
+
+        let response = handle_frame(&frame, &config()).unwrap();
+        let payload = tool_payload(&response);
+
+        assert_eq!(payload["formatted"], json!(raw));
+        assert_eq!(payload["parsed"]["draft"], serde_json::Value::Null);
+        assert!(response["result"].get("isError").is_none());
+    }
+
+    #[test]
+    fn a_structured_pull_request_field_overrides_the_raw_text() {
+        let raw = "Draft: feat(api): drop the legacy route\n\n\
+                   ## Summary\n\nThe route is gone.\n\n\
+                   ## Testing\n\n`cargo test`";
+        let frame = request(
+            json!(12),
+            "tools/call",
+            json!({
+                "name": "format_and_validate_pull_request",
+                "arguments": { "pull_request": raw, "draft": false },
+            }),
+        );
+
+        let response = handle_frame(&frame, &config()).unwrap();
+
+        assert_eq!(
+            tool_payload(&response)["formatted"],
+            json!(
+                "feat(api): drop the legacy route\n\n\
+                   ## Summary\nThe route is gone.\n\n\
+                   ## Testing\n`cargo test`"
+            )
+        );
+    }
+
+    #[test]
+    fn the_pull_request_tool_applies_configured_title_limits() {
+        let config = Config {
+            options: Options {
+                subject_soft_limit: 10,
+                subject_hard_limit: 20,
+            },
+        };
+        let frame = request(
+            json!(13),
+            "tools/call",
+            json!({
+                "name": "format_and_validate_pull_request",
+                "arguments": {
+                    "type": "feat",
+                    "subject": "x".repeat(15),
+                    "description": {
+                        "sections": [{ "heading": "Summary", "content": "Something." }]
+                    },
+                },
+            }),
+        );
+
+        let response = handle_frame(&frame, &config).unwrap();
+        let codes = diagnostic_codes(&tool_payload(&response));
+
+        // The whole title is 21 characters: over the configured hard limit
+        // of 20, which suppresses the soft-limit warning.
+        assert!(codes.contains(&"PR102".to_owned()));
+        assert!(!codes.contains(&"PR101".to_owned()));
+    }
+
+    #[test]
+    fn per_call_title_limits_override_the_configuration() {
+        let config = Config {
+            options: Options {
+                subject_soft_limit: 10,
+                subject_hard_limit: 20,
+            },
+        };
+        let frame = request(
+            json!(14),
+            "tools/call",
+            json!({
+                "name": "format_and_validate_pull_request",
+                "arguments": {
+                    "type": "feat",
+                    "subject": "x".repeat(60),
+                    "description": {
+                        "sections": [{ "heading": "Summary", "content": "Something." }]
+                    },
+                    "options": { "subject_soft_limit": 50, "subject_hard_limit": 72 },
+                },
+            }),
+        );
+
+        let response = handle_frame(&frame, &config).unwrap();
+        let codes = diagnostic_codes(&tool_payload(&response));
+
+        // The title is 66 characters: over the per-call soft limit of 50,
+        // but under its hard limit of 72.
+        assert!(codes.contains(&"PR101".to_owned()));
+        assert!(!codes.contains(&"PR102".to_owned()));
+    }
+
+    #[test]
+    fn the_pull_request_tool_reports_bad_arguments_as_an_is_error_result() {
+        let frame = request(
+            json!(15),
+            "tools/call",
+            json!({
+                "name": "format_and_validate_pull_request",
+                "arguments": { "nonsense": true },
+            }),
         );
 
         let response = handle_frame(&frame, &config()).unwrap();
