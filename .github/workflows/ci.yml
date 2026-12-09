@@ -81,11 +81,22 @@ jobs:
                   Start-Service postgresql-x64-17
                   $env:PGPASSWORD = 'root'
                   & 'C:\Program Files\PostgreSQL\17\bin\createdb.exe' -h 127.0.0.1 -U postgres laravel
-                  "DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/laravel" |
+                  # sslmode=disable: the service offers TLS with a self-signed
+                  # certificate, and sqlx's default "prefer" mode resets some
+                  # connections mid-handshake under parallel test boot
+                  # (os error 10054). Plaintext is enough for CI.
+                  "DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/laravel?sslmode=disable" |
                       Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
             - name: Test
               run: cargo test --workspace
+
+            - name: Dump PostgreSQL logs (Windows)
+              if: failure() && runner.os == 'Windows'
+              shell: pwsh
+              run: |
+                  Get-ChildItem 'C:\Program Files\PostgreSQL\17\data\log' -ErrorAction SilentlyContinue |
+                      ForEach-Object { "== $($_.Name) =="; Get-Content $_.FullName -Tail 60 }
 
     frontend:
         name: Frontend
