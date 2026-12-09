@@ -223,8 +223,8 @@ laravel dev               # app, queue worker, and Vite in one command
 ```
 
 Or with Docker — the [dev container stack](docs/dev-container.md) brings up
-Postgres, the server, a queue worker, the asset builder, and a `laravel`
-command container, with no local Rust or Node installation:
+Postgres, the server and queue worker (from one build), the asset builder,
+and a `laravel` command container, with no local Rust or Node installation:
 
 ```shell
 docker compose up -d --build
