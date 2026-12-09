@@ -1,12 +1,13 @@
 # CCMCP development stack: Alpine containers with the repository bind-mounted
 # into each. `docker compose up -d` builds and serves the UI, runs the HTTP
-# server and a queue worker against Postgres, and leaves a warm `laravel`
-# command container for `docker compose exec laravel laravel <command>`.
+# server and the queue worker against Postgres, and leaves a `laravel` command
+# container for `docker compose exec laravel laravel <command>`.
 #
-# The `app` and `queue` services watch the Rust sources and rebuild on
-# change (WATCH=true): a compile failure prints the errors and the watcher
-# stays alive — fix the code and the next change recovers, no manual
-# restart. Nothing here restart-loops: compose runs every service with
+# One container compiles: `app` builds the workspace once and runs both
+# long-lived processes from that one build, watching the Rust sources and
+# rebuilding on change (WATCH=true). A compile failure prints the errors and
+# the watcher stays alive — fix the code and the next change recovers, no
+# manual restart. Nothing here restart-loops: compose runs every service with
 # restart: "no". See docs/dev-container.md.
 
 name: ccmcp
@@ -17,14 +18,13 @@ x-rust-environment: &rust-environment
     APP_ENV: local
     DATABASE_URL: postgres://postgres:password@postgres:5432/laravel
 
-# One cargo-home (registry + shared build cache) and one target directory
-# serve every rust role: same pinned toolchain, same workspace, and cargo's
-# own lock serializes concurrent builds — separate per-service targets would
-# only multiply first-run compilation.
+# One cargo-home (registry + shared build cache) serves every rust role: same
+# pinned toolchain, same workspace. Build output stays in the checkout's own
+# `target/`, which the bind mount above already shares — a separate volume
+# would hide it from the host.
 x-rust-volumes: &rust-volumes
     - .:/app
     - cargo-home:/usr/local/cargo
-    - cargo-target:/app/target
 
 services:
     postgres:
@@ -43,56 +43,26 @@ services:
             retries: 10
         restart: 'no'
 
-    # One-shot: migrates the database, then exits. The app and queue wait
-    # for it; on a fresh checkout it also seeds .env and APP_KEY.
-    migrate:
-        build:
-            context: .
-            dockerfile: docker/rust.Dockerfile
-        command: ['migrate']
-        environment: *rust-environment
-        volumes: *rust-volumes
-        depends_on:
-            postgres:
-                condition: service_healthy
-        restart: 'no'
-
+    # The one compiling service: builds the workspace, then runs the HTTP
+    # server and the queue worker from that single build. Both are restarted
+    # together on every source change.
     app:
         build:
             context: .
             dockerfile: docker/rust.Dockerfile
-        # Bind all interfaces so the published port reaches the server;
-        # the default (127.0.0.1) is unreachable from the host.
-        command: ['serve', '--host', '0.0.0.0']
+        # SERVER_HOST binds all interfaces so the published port reaches the
+        # server; the default (127.0.0.1) is unreachable from the host.
+        environment:
+            <<: *rust-environment
+            SERVER_HOST: 0.0.0.0
+            # Rebuild and restart both processes on source changes.
+            WATCH: 'true'
+        volumes: *rust-volumes
         ports:
             - '8000:8000'
-        environment:
-            <<: *rust-environment
-            # Rebuild and restart the server on source changes.
-            WATCH: 'true'
-        volumes: *rust-volumes
         depends_on:
             postgres:
                 condition: service_healthy
-            migrate:
-                condition: service_completed_successfully
-        restart: 'no'
-
-    queue:
-        build:
-            context: .
-            dockerfile: docker/rust.Dockerfile
-        command: ['queue:work']
-        environment:
-            <<: *rust-environment
-            # Rebuild and restart the worker on source changes.
-            WATCH: 'true'
-        volumes: *rust-volumes
-        depends_on:
-            postgres:
-                condition: service_healthy
-            migrate:
-                condition: service_completed_successfully
         restart: 'no'
 
     node:
@@ -104,9 +74,10 @@ services:
             - node-modules:/app/node_modules
         restart: 'no'
 
-    # Command container: a warm Rust workspace plus the `laravel` CLI.
-    # Reach it with `docker compose exec laravel ...` — app commands,
-    # cargo, and the CLI all run from here.
+    # Command container: the `laravel` CLI over the same shared workspace.
+    # Reach it with `docker compose exec laravel ...` — app commands, cargo,
+    # and the CLI all run from here. It compiles nothing at startup; the CLI
+    # builds on demand when you run a command.
     laravel:
         build:
             context: .
@@ -119,5 +90,4 @@ services:
 volumes:
     pgdata:
     cargo-home:
-    cargo-target:
     node-modules:
